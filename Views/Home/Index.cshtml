@@ -1,0 +1,41 @@
+@{
+    ViewData["Title"] = "Odaklı süreç takibi";
+}
+
+<section class="hero-section container-xl">
+    <div class="hero-copy reveal-up">
+        <p class="eyebrow">İş, sınav ve projeler için dingin kontrol merkezi</p>
+        <h1>Timora</h1>
+        <p class="hero-text">
+            Çalıştığın süreçleri takip et, önemli tarihleri sade bir akışta gör ve mail hatırlatıcılarıyla ritmini kaybetme.
+        </p>
+        <div class="hero-actions">
+            <a class="btn btn-primary-glow" asp-controller="Account" asp-action="Register">Hemen başla</a>
+            <a class="btn btn-ghost" asp-controller="Account" asp-action="Login">Giriş yap</a>
+        </div>
+    </div>
+
+    <div class="dashboard-preview reveal-up delay-1" aria-hidden="true">
+        <div class="preview-header">
+            <span></span>
+            <span></span>
+            <span></span>
+        </div>
+        <div class="preview-grid">
+            <div class="preview-panel tall">
+                <small>Bugünün odağı</small>
+                <strong>Neon launch checklist</strong>
+                <div class="progress-line"><i style="width: 72%"></i></div>
+            </div>
+            <div class="preview-panel">
+                <small>Hatırlatıcı</small>
+                <strong>14:30</strong>
+            </div>
+            <div class="preview-panel">
+                <small>Süreç</small>
+                <strong>8 aktif</strong>
+            </div>
+            <div class="preview-wave"></div>
+        </div>
+    </div>
+</section>

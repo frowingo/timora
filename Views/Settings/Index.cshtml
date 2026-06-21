@@ -1,0 +1,36 @@
+@model SettingsViewModel
+@{
+    ViewData["Title"] = "Ayarlar";
+}
+
+<section class="settings-shell container-xl">
+    <div class="section-title reveal-up">
+        <p class="eyebrow">Ayarlar</p>
+        <h1>Deneyim tercihleri</h1>
+    </div>
+
+    <div class="panel form-panel reveal-up delay-1">
+        @if (TempData["StatusMessage"] is string message)
+        {
+            <div class="status-message">@message</div>
+        }
+        <form asp-action="Index" method="post" class="form-stack">
+            <label asp-for="ThemeName">Tema</label>
+            <select asp-for="ThemeName" class="form-control">
+                <option value="DeepFocus">Deep Focus</option>
+            </select>
+
+            <label class="check-row">
+                <input asp-for="EmailRemindersEnabled" />
+                <span>E-posta hatırlatıcıları</span>
+            </label>
+
+            <label class="check-row">
+                <input asp-for="WeeklyDigestEnabled" />
+                <span>Haftalık özet</span>
+            </label>
+
+            <button type="submit" class="btn btn-primary-glow">Ayarları kaydet</button>
+        </form>
+    </div>
+</section>

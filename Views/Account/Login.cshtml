@@ -1,0 +1,38 @@
+@model LoginViewModel
+@{
+    ViewData["Title"] = "Giriş";
+}
+
+<section class="auth-shell container-xl">
+    <div class="auth-art reveal-up">
+        <p class="eyebrow">Tekrar hoş geldin</p>
+        <h1>Planların seni bekliyor.</h1>
+        <p>Süreçlerini, yaklaşan hatırlatıcılarını ve ilerleme ritmini tek panelde toparla.</p>
+    </div>
+
+    <div class="auth-card reveal-up delay-1">
+        <h2>Giriş yap</h2>
+        <form asp-action="Login" asp-route-returnUrl="@ViewData["ReturnUrl"]" method="post" class="form-stack">
+            <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+            <label asp-for="Email">E-posta</label>
+            <input asp-for="Email" class="form-control" autocomplete="email" />
+            <span asp-validation-for="Email" class="text-danger"></span>
+
+            <label asp-for="Password">Şifre</label>
+            <input asp-for="Password" class="form-control" autocomplete="current-password" />
+            <span asp-validation-for="Password" class="text-danger"></span>
+
+            <label class="check-row">
+                <input asp-for="RememberMe" />
+                <span>Beni hatırla</span>
+            </label>
+
+            <button type="submit" class="btn btn-primary-glow w-100">Giriş yap</button>
+        </form>
+        <p class="form-footer">Hesabın yok mu? <a asp-controller="Account" asp-action="Register">Kayıt ol</a></p>
+    </div>
+</section>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

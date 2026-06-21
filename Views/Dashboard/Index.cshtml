@@ -1,0 +1,69 @@
+@model DashboardViewModel
+@{
+    ViewData["Title"] = "Dashboard";
+}
+
+<section class="workspace container-xl">
+    <div class="workspace-hero reveal-up">
+        <div>
+            <p class="eyebrow">Dashboard</p>
+            <h1>Merhaba, @Model.DisplayName</h1>
+            <p>Bugünkü odağını, yaklaşan hatırlatıcılarını ve süreç ritmini buradan yönet.</p>
+        </div>
+        <a class="btn btn-primary-glow" href="#">Yeni süreç</a>
+    </div>
+
+    <div class="metric-grid reveal-up delay-1">
+        <article class="metric-card">
+            <span>Aktif süreç</span>
+            <strong>@Model.ActiveProcesses</strong>
+        </article>
+        <article class="metric-card">
+            <span>Yaklaşan hatırlatıcı</span>
+            <strong>@Model.UpcomingReminders</strong>
+        </article>
+        <article class="metric-card">
+            <span>Tamamlanan</span>
+            <strong>@Model.CompletedProcesses</strong>
+        </article>
+    </div>
+
+    <div class="content-grid reveal-up delay-2">
+        <section class="panel">
+            <div class="panel-heading">
+                <h2>Süreçler</h2>
+                <span>Son aktiviteler</span>
+            </div>
+            @if (Model.Processes.Count == 0)
+            {
+                <div class="empty-state">
+                    <strong>Henüz süreç yok.</strong>
+                    <p>İlk iş, sınav veya proje sürecini eklediğinde burada akışını göreceksin.</p>
+                </div>
+            }
+            else
+            {
+                <div class="process-list">
+                    @foreach (var process in Model.Processes)
+                    {
+                        <article class="process-item">
+                            <div>
+                                <span>@process.Category</span>
+                                <strong>@process.Title</strong>
+                            </div>
+                            <div class="process-progress">
+                                <i style="width: @process.ProgressPercent%"></i>
+                            </div>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+
+        <aside class="panel calm-panel">
+            <h2>Mail hatırlatıcıları</h2>
+            <p>Bir sonraki adımda süreç oluşturma ve e-posta zamanlama akışını buraya bağlayacağız.</p>
+            <div class="pulse-orbit"></div>
+        </aside>
+    </div>
+</section>

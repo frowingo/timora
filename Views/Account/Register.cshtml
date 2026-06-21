@@ -1,0 +1,41 @@
+@model RegisterViewModel
+@{
+    ViewData["Title"] = "Kayıt ol";
+}
+
+<section class="auth-shell container-xl">
+    <div class="auth-art reveal-up">
+        <p class="eyebrow">Yeni bir çalışma ritmi</p>
+        <h1>Süreçlerini görünür, hatırlatmalarını güvenilir kıl.</h1>
+        <p>Timora, iş, sınav ve proje hedeflerini sakin bir panelde toplamak için tasarlandı.</p>
+    </div>
+
+    <div class="auth-card reveal-up delay-1">
+        <h2>Kayıt ol</h2>
+        <form asp-action="Register" method="post" class="form-stack">
+            <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+            <label asp-for="FullName">Ad soyad</label>
+            <input asp-for="FullName" class="form-control" autocomplete="name" />
+            <span asp-validation-for="FullName" class="text-danger"></span>
+
+            <label asp-for="Email">E-posta</label>
+            <input asp-for="Email" class="form-control" autocomplete="email" />
+            <span asp-validation-for="Email" class="text-danger"></span>
+
+            <label asp-for="Password">Şifre</label>
+            <input asp-for="Password" class="form-control" autocomplete="new-password" />
+            <span asp-validation-for="Password" class="text-danger"></span>
+
+            <label asp-for="ConfirmPassword">Şifre tekrar</label>
+            <input asp-for="ConfirmPassword" class="form-control" autocomplete="new-password" />
+            <span asp-validation-for="ConfirmPassword" class="text-danger"></span>
+
+            <button type="submit" class="btn btn-primary-glow w-100">Hesap oluştur</button>
+        </form>
+        <p class="form-footer">Zaten hesabın var mı? <a asp-controller="Account" asp-action="Login">Giriş yap</a></p>
+    </div>
+</section>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

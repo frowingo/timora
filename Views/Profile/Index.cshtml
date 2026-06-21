@@ -1,0 +1,38 @@
+@model ProfileViewModel
+@{
+    ViewData["Title"] = "Profil";
+}
+
+<section class="settings-shell container-xl">
+    <div class="section-title reveal-up">
+        <p class="eyebrow">Profil</p>
+        <h1>Hesap bilgileri</h1>
+    </div>
+
+    <div class="panel form-panel reveal-up delay-1">
+        @if (TempData["StatusMessage"] is string message)
+        {
+            <div class="status-message">@message</div>
+        }
+        <form asp-action="Index" method="post" class="form-stack">
+            <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+            <label asp-for="FullName">Ad soyad</label>
+            <input asp-for="FullName" class="form-control" />
+            <span asp-validation-for="FullName" class="text-danger"></span>
+
+            <label asp-for="Email">E-posta</label>
+            <input asp-for="Email" class="form-control" />
+            <span asp-validation-for="Email" class="text-danger"></span>
+
+            <label asp-for="TimeZone">Zaman dilimi</label>
+            <input asp-for="TimeZone" class="form-control" />
+            <span asp-validation-for="TimeZone" class="text-danger"></span>
+
+            <button type="submit" class="btn btn-primary-glow">Kaydet</button>
+        </form>
+    </div>
+</section>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}
