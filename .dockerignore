@@ -1,0 +1,12 @@
+**/.DS_Store
+**/.git
+**/.github
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/node_modules
+Dockerfile
+fly.toml
+README.md
+.config
