@@ -1,0 +1,102 @@
+@model ProcessDetailsViewModel
+@{
+    ViewData["Title"] = Model.Title;
+}
+
+<section class="workspace container-xl">
+    <div class="workspace-hero reveal-up">
+        <div>
+            <p class="eyebrow">@EnumDisplay.Category(Model.Category) · @EnumDisplay.ProcessStatus(Model.Status)</p>
+            <h1>@Model.Title</h1>
+            <p>@(string.IsNullOrWhiteSpace(Model.Description) ? "Bu süreç için henüz açıklama eklenmedi." : Model.Description)</p>
+        </div>
+        <div class="hero-actions compact-actions">
+            <a asp-action="Index" class="btn btn-ghost">Süreçler</a>
+            <a asp-action="Edit" asp-route-id="@Model.Id" class="btn btn-primary-glow">Düzenle</a>
+        </div>
+    </div>
+
+    <div class="detail-grid reveal-up delay-1">
+        <section class="panel">
+            <div class="panel-heading">
+                <h2>Süreç özeti</h2>
+                <span>@Model.ProgressPercent%</span>
+            </div>
+            <div class="detail-progress process-progress"><i style="width: @Model.ProgressPercent%"></i></div>
+            <dl class="detail-list">
+                <div><dt>Kategori</dt><dd>@EnumDisplay.Category(Model.Category)</dd></div>
+                <div><dt>Durum</dt><dd>@EnumDisplay.ProcessStatus(Model.Status)</dd></div>
+                <div><dt>Oluşturulma</dt><dd>@Model.CreatedAt.ToString("dd.MM.yyyy HH:mm")</dd></div>
+                <div><dt>Bitiş</dt><dd>@(Model.DueDate?.ToString("dd.MM.yyyy") ?? "Belirtilmedi")</dd></div>
+            </dl>
+        </section>
+
+        <section class="panel">
+            <div class="panel-heading">
+                <h2>Hatırlatıcı ekle</h2>
+                <span>Yerel saat</span>
+            </div>
+            <form asp-controller="Reminders" asp-action="Create" method="post" class="form-stack" data-loading-form>
+                <input asp-for="NewReminder.FocusProcessId" name="FocusProcessId" type="hidden" />
+                <label asp-for="NewReminder.Email">E-posta</label>
+                <input asp-for="NewReminder.Email" name="Email" class="form-control" />
+                <label asp-for="NewReminder.Message">Mesaj</label>
+                <textarea asp-for="NewReminder.Message" name="Message" class="form-control" rows="3" maxlength="500"></textarea>
+                <label asp-for="NewReminder.RemindAt">Gönderim zamanı</label>
+                <input asp-for="NewReminder.RemindAt" name="RemindAt" class="form-control" type="datetime-local" />
+                <button type="submit" class="btn btn-primary-glow" data-loading-text="Planlanıyor...">Hatırlatıcı planla</button>
+            </form>
+        </section>
+    </div>
+
+    <section class="panel reminder-panel reveal-up delay-2">
+        <div class="panel-heading">
+            <h2>Hatırlatıcılar</h2>
+            <span>@Model.Reminders.Count kayıt</span>
+        </div>
+        @if (Model.Reminders.Count == 0)
+        {
+            <div class="empty-state">
+                <strong>Henüz hatırlatıcı yok.</strong>
+                <p>Bu sürecin önemli anları için bir e-posta planlayabilirsin.</p>
+            </div>
+        }
+        else
+        {
+            <div class="reminder-list">
+                @foreach (var reminder in Model.Reminders)
+                {
+                    <article class="reminder-item">
+                        <div>
+                            <span class="status-badge reminder-@reminder.Status.ToString().ToLowerInvariant()">@EnumDisplay.ReminderStatus(reminder.Status)</span>
+                            <strong>@reminder.Email</strong>
+                            <p>@(reminder.Message ?? "Varsayılan hatırlatma mesajı")</p>
+                        </div>
+                        <div class="reminder-meta">
+                            <time>@reminder.RemindAt.ToString("dd.MM.yyyy HH:mm")</time>
+                            @if (reminder.Status == ReminderStatus.Failed && !string.IsNullOrWhiteSpace(reminder.LastError))
+                            {
+                                <small title="@reminder.LastError">Gönderim başarısız · @reminder.AttemptCount deneme</small>
+                            }
+                            <div class="row-actions">
+                                @if (reminder.Status == ReminderStatus.Failed)
+                                {
+                                    <form asp-controller="Reminders" asp-action="Retry" asp-route-id="@reminder.Id" method="post">
+                                        <button class="btn btn-table" type="submit">Tekrar dene</button>
+                                    </form>
+                                }
+                                <form asp-controller="Reminders" asp-action="Delete" asp-route-id="@reminder.Id" method="post" data-confirm="Hatırlatıcı silinsin mi?">
+                                    <button class="btn btn-table btn-danger-soft" type="submit">Sil</button>
+                                </form>
+                            </div>
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+    </section>
+</section>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}

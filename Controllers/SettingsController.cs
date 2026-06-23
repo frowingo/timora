@@ -49,7 +49,7 @@ public class SettingsController : Controller
 
         if (result.Succeeded)
         {
-            TempData["StatusMessage"] = "Ayarlar kaydedildi.";
+            TempData["ToastSuccess"] = "Ayarlar kaydedildi.";
             return RedirectToAction(nameof(Index));
         }
 

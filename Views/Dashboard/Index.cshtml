@@ -10,7 +10,7 @@
             <h1>Merhaba, @Model.DisplayName</h1>
             <p>Bugünkü odağını, yaklaşan hatırlatıcılarını ve süreç ritmini buradan yönet.</p>
         </div>
-        <a class="btn btn-primary-glow" href="#">Yeni süreç</a>
+        <a class="btn btn-primary-glow" asp-controller="Processes" asp-action="Create">Yeni süreç oluştur</a>
     </div>
 
     <div class="metric-grid reveal-up delay-1">
@@ -28,42 +28,48 @@
         </article>
     </div>
 
-    <div class="content-grid reveal-up delay-2">
-        <section class="panel">
+    <div class="dashboard-grid reveal-up delay-2">
+        <section class="panel dashboard-section">
             <div class="panel-heading">
-                <h2>Süreçler</h2>
-                <span>Son aktiviteler</span>
+                <h2>Bugün bitecek</h2>
+                <span>@Model.DueToday.Count</span>
             </div>
-            @if (Model.Processes.Count == 0)
+            <partial name="_ProcessSummaryList" model="Model.DueToday" />
+        </section>
+
+        <section class="panel dashboard-section">
+            <div class="panel-heading"><h2>Bu hafta</h2><span>@Model.DueThisWeek.Count</span></div>
+            <partial name="_ProcessSummaryList" model="Model.DueThisWeek" />
+        </section>
+
+        <section class="panel dashboard-section overdue-panel">
+            <div class="panel-heading"><h2>Gecikenler</h2><span>@Model.Overdue.Count</span></div>
+            <partial name="_ProcessSummaryList" model="Model.Overdue" />
+        </section>
+
+        <section class="panel dashboard-section">
+            <div class="panel-heading"><h2>Son oluşturulanlar</h2><a asp-controller="Processes" asp-action="Index">Tümünü gör</a></div>
+            <partial name="_ProcessSummaryList" model="Model.RecentProcesses" />
+        </section>
+
+        <section class="panel dashboard-section dashboard-wide">
+            <div class="panel-heading"><h2>Yaklaşan hatırlatıcılar</h2><span>@Model.UpcomingReminderItems.Count</span></div>
+            @if (Model.UpcomingReminderItems.Count == 0)
             {
-                <div class="empty-state">
-                    <strong>Henüz süreç yok.</strong>
-                    <p>İlk iş, sınav veya proje sürecini eklediğinde burada akışını göreceksin.</p>
-                </div>
+                <div class="empty-state compact-empty"><strong>Yaklaşan hatırlatıcı yok.</strong></div>
             }
             else
             {
-                <div class="process-list">
-                    @foreach (var process in Model.Processes)
+                <div class="reminder-list compact-list">
+                    @foreach (var reminder in Model.UpcomingReminderItems)
                     {
-                        <article class="process-item">
-                            <div>
-                                <span>@process.Category</span>
-                                <strong>@process.Title</strong>
-                            </div>
-                            <div class="process-progress">
-                                <i style="width: @process.ProgressPercent%"></i>
-                            </div>
-                        </article>
+                        <a asp-controller="Processes" asp-action="Details" asp-route-id="@reminder.ProcessId" class="dashboard-row">
+                            <div><strong>@reminder.ProcessTitle</strong><span>@reminder.Email</span></div>
+                            <time>@reminder.RemindAt.ToString("dd.MM.yyyy HH:mm")</time>
+                        </a>
                     }
                 </div>
             }
         </section>
-
-        <aside class="panel calm-panel">
-            <h2>Mail hatırlatıcıları</h2>
-            <p>Bir sonraki adımda süreç oluşturma ve e-posta zamanlama akışını buraya bağlayacağız.</p>
-            <div class="pulse-orbit"></div>
-        </aside>
     </div>
 </section>

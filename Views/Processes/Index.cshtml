@@ -1,0 +1,141 @@
+@model ProcessIndexViewModel
+@{
+    ViewData["Title"] = "Süreçler";
+}
+
+<section class="workspace container-xl">
+    <div class="workspace-hero reveal-up">
+        <div>
+            <p class="eyebrow">Süreç yönetimi</p>
+            <h1>Süreçler</h1>
+            <p>İş, sınav ve projelerini tek akışta yönet.</p>
+        </div>
+        <a class="btn btn-primary-glow" asp-action="Create">Yeni süreç</a>
+    </div>
+
+    <form method="get" class="panel filter-bar reveal-up delay-1">
+        <div class="filter-search">
+            <label asp-for="Search">Başlıkta ara</label>
+            <input asp-for="Search" class="form-control" placeholder="Süreç adı" />
+        </div>
+        <div>
+            <label asp-for="Status">Durum</label>
+            <select asp-for="Status" class="form-control">
+                <option value="">Tümü</option>
+                @foreach (var status in Enum.GetValues<ProcessStatus>())
+                {
+                    <option value="@status">@EnumDisplay.ProcessStatus(status)</option>
+                }
+            </select>
+        </div>
+        <div>
+            <label asp-for="Category">Kategori</label>
+            <select asp-for="Category" class="form-control">
+                <option value="">Tümü</option>
+                @foreach (var category in Enum.GetValues<ProcessCategory>())
+                {
+                    <option value="@category">@EnumDisplay.Category(category)</option>
+                }
+            </select>
+        </div>
+        <div>
+            <label asp-for="Sort">Sıralama</label>
+            <select asp-for="Sort" class="form-control">
+                <option value="newest">En yeni</option>
+                <option value="oldest">En eski</option>
+                <option value="due">Yaklaşan bitiş</option>
+                <option value="progress">İlerleme yüzdesi</option>
+            </select>
+        </div>
+        <div class="filter-actions">
+            <button type="submit" class="btn btn-primary-soft">Uygula</button>
+            <a asp-action="Index" class="btn btn-ghost">Temizle</a>
+        </div>
+    </form>
+
+    <div class="panel table-panel reveal-up delay-2">
+        @if (Model.Results.Items.Count == 0)
+        {
+            <div class="empty-state">
+                <strong>Süreç bulunamadı.</strong>
+                <p>Filtreleri temizleyebilir veya ilk sürecini oluşturabilirsin.</p>
+                <a asp-action="Create" class="btn btn-primary-soft">Yeni süreç</a>
+            </div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Başlık</th>
+                            <th>Kategori</th>
+                            <th>Durum</th>
+                            <th>İlerleme</th>
+                            <th>Bitiş</th>
+                            <th>Kalan</th>
+                            <th class="text-end">İşlemler</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var process in Model.Results.Items)
+                        {
+                            <tr>
+                                <td><a asp-action="Details" asp-route-id="@process.Id" class="table-title">@process.Title</a></td>
+                                <td><span class="status-badge">@EnumDisplay.Category(process.Category)</span></td>
+                                <td><span class="status-badge status-@process.Status.ToString().ToLowerInvariant()">@EnumDisplay.ProcessStatus(process.Status)</span></td>
+                                <td>
+                                    <div class="inline-progress">
+                                        <div class="process-progress"><i style="width: @process.ProgressPercent%"></i></div>
+                                        <span>@process.ProgressPercent%</span>
+                                    </div>
+                                </td>
+                                <td>@(process.DueDate?.ToString("dd.MM.yyyy") ?? "Belirtilmedi")</td>
+                                <td class="@(process.RemainingDays < 0 ? "danger-text" : null)">
+                                    @if (!process.RemainingDays.HasValue)
+                                    {
+                                        <text>-</text>
+                                    }
+                                    else if (process.RemainingDays < 0)
+                                    {
+                                        <text>@Math.Abs(process.RemainingDays.Value) gün gecikti</text>
+                                    }
+                                    else if (process.RemainingDays == 0)
+                                    {
+                                        <text>Bugün</text>
+                                    }
+                                    else
+                                    {
+                                        <text>@process.RemainingDays gün</text>
+                                    }
+                                </td>
+                                <td>
+                                    <div class="row-actions">
+                                        <a asp-action="Details" asp-route-id="@process.Id" class="btn btn-table">Detay</a>
+                                        <a asp-action="Edit" asp-route-id="@process.Id" class="btn btn-table">Düzenle</a>
+                                        <form asp-action="Delete" asp-route-id="@process.Id" method="post" data-confirm="Bu süreç ve bağlı hatırlatıcıları silinsin mi?">
+                                            <button type="submit" class="btn btn-table btn-danger-soft">Sil</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (Model.Results.TotalPages > 1)
+            {
+                <nav class="pagination-bar" aria-label="Süreç sayfaları">
+                    <a class="btn btn-table @(Model.Results.HasPreviousPage ? null : "disabled")"
+                       asp-route-search="@Model.Search" asp-route-status="@Model.Status" asp-route-category="@Model.Category"
+                       asp-route-sort="@Model.Sort" asp-route-page="@(Model.Results.Page - 1)">Önceki</a>
+                    <span>@Model.Results.Page / @Model.Results.TotalPages</span>
+                    <a class="btn btn-table @(Model.Results.HasNextPage ? null : "disabled")"
+                       asp-route-search="@Model.Search" asp-route-status="@Model.Status" asp-route-category="@Model.Category"
+                       asp-route-sort="@Model.Sort" asp-route-page="@(Model.Results.Page + 1)">Sonraki</a>
+                </nav>
+            }
+        }
+    </div>
+</section>

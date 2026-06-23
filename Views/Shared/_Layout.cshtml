@@ -26,6 +26,7 @@
                         @if (User.Identity?.IsAuthenticated == true)
                         {
                             <li class="nav-item"><a class="nav-link" asp-controller="Dashboard" asp-action="Index">Dashboard</a></li>
+                            <li class="nav-item"><a class="nav-link" asp-controller="Processes" asp-action="Index">Süreçler</a></li>
                             <li class="nav-item"><a class="nav-link" asp-controller="Profile" asp-action="Index">Profil</a></li>
                             <li class="nav-item"><a class="nav-link" asp-controller="Settings" asp-action="Index">Ayarlar</a></li>
                             <li class="nav-item">
@@ -48,6 +49,21 @@
     <main class="page-shell" role="main">
         @RenderBody()
     </main>
+
+    <div class="toast-container position-fixed bottom-0 end-0 p-3">
+        @if (TempData["ToastSuccess"] is string successMessage)
+        {
+            <div class="toast timora-toast toast-success" role="status" data-bs-delay="4500">
+                <div class="toast-body">@successMessage</div>
+            </div>
+        }
+        @if (TempData["ToastError"] is string errorMessage)
+        {
+            <div class="toast timora-toast toast-error" role="alert" data-bs-delay="6500">
+                <div class="toast-body">@errorMessage</div>
+            </div>
+        }
+    </div>
 
     <script src="~/lib/jquery/dist/jquery.min.js"></script>
     <script src="~/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>

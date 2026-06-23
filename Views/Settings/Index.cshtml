@@ -10,11 +10,7 @@
     </div>
 
     <div class="panel form-panel reveal-up delay-1">
-        @if (TempData["StatusMessage"] is string message)
-        {
-            <div class="status-message">@message</div>
-        }
-        <form asp-action="Index" method="post" class="form-stack">
+        <form asp-action="Index" method="post" class="form-stack" data-loading-form>
             <label asp-for="ThemeName">Tema</label>
             <select asp-for="ThemeName" class="form-control">
                 <option value="DeepFocus">Deep Focus</option>
@@ -30,7 +26,7 @@
                 <span>Haftalık özet</span>
             </label>
 
-            <button type="submit" class="btn btn-primary-glow">Ayarları kaydet</button>
+            <button type="submit" class="btn btn-primary-glow" data-loading-text="Kaydediliyor...">Ayarları kaydet</button>
         </form>
     </div>
 </section>

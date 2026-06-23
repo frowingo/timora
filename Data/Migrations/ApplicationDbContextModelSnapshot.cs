@@ -274,7 +274,9 @@ namespace Timora.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "CreatedAtUtc");
+
+                    b.HasIndex("UserId", "DueDateUtc");
 
                     b.ToTable("FocusProcesses");
                 });
@@ -286,6 +288,9 @@ namespace Timora.Data.Migrations
                         .HasColumnType("integer");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -301,6 +306,13 @@ namespace Timora.Data.Migrations
                     b.Property<bool>("IsSent")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTime?>("LastAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
                     b.Property<string>("Message")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -308,9 +320,16 @@ namespace Timora.Data.Migrations
                     b.Property<DateTime>("RemindAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FocusProcessId");
+
+                    b.HasIndex("Status", "RemindAtUtc");
 
                     b.ToTable("Reminders");
                 });

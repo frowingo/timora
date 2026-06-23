@@ -63,7 +63,7 @@ public class ProfileController : Controller
 
         if (result.Succeeded)
         {
-            TempData["StatusMessage"] = "Profil bilgileri güncellendi.";
+            TempData["ToastSuccess"] = "Profil bilgileri güncellendi.";
             return RedirectToAction(nameof(Index));
         }
 

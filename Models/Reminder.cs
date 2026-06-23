@@ -16,5 +16,13 @@ public class Reminder
 
     public bool IsSent { get; set; }
 
+    public ReminderStatus Status { get; set; } = ReminderStatus.Pending;
+
+    public int AttemptCount { get; set; }
+
+    public DateTime? LastAttemptAtUtc { get; set; }
+
+    public string? LastError { get; set; }
+
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }

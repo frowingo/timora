@@ -25,6 +25,8 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
             entity.Property(process => process.Description).HasMaxLength(800);
             entity.Property(process => process.Category).HasConversion<string>().HasMaxLength(32);
             entity.Property(process => process.Status).HasConversion<string>().HasMaxLength(32);
+            entity.HasIndex(process => new { process.UserId, process.CreatedAtUtc });
+            entity.HasIndex(process => new { process.UserId, process.DueDateUtc });
 
             entity.HasOne(process => process.User)
                 .WithMany(user => user.FocusProcesses)
@@ -36,6 +38,9 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
         {
             entity.Property(reminder => reminder.Email).HasMaxLength(256).IsRequired();
             entity.Property(reminder => reminder.Message).HasMaxLength(500);
+            entity.Property(reminder => reminder.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(reminder => reminder.LastError).HasMaxLength(1000);
+            entity.HasIndex(reminder => new { reminder.Status, reminder.RemindAtUtc });
 
             entity.HasOne(reminder => reminder.FocusProcess)
                 .WithMany(process => process.Reminders)

@@ -10,11 +10,7 @@
     </div>
 
     <div class="panel form-panel reveal-up delay-1">
-        @if (TempData["StatusMessage"] is string message)
-        {
-            <div class="status-message">@message</div>
-        }
-        <form asp-action="Index" method="post" class="form-stack">
+        <form asp-action="Index" method="post" class="form-stack" data-loading-form>
             <div asp-validation-summary="ModelOnly" class="text-danger"></div>
             <label asp-for="FullName">Ad soyad</label>
             <input asp-for="FullName" class="form-control" />
@@ -28,7 +24,7 @@
             <input asp-for="TimeZone" class="form-control" />
             <span asp-validation-for="TimeZone" class="text-danger"></span>
 
-            <button type="submit" class="btn btn-primary-glow">Kaydet</button>
+            <button type="submit" class="btn btn-primary-glow" data-loading-text="Kaydediliyor...">Kaydet</button>
         </form>
     </div>
 </section>

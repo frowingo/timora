@@ -1,0 +1,51 @@
+@model ProcessFormViewModel
+
+<div asp-validation-summary="ModelOnly" class="text-danger"></div>
+
+<div class="form-grid">
+    <div class="field-span-2">
+        <label asp-for="Title">Başlık</label>
+        <input asp-for="Title" class="form-control" maxlength="120" />
+        <span asp-validation-for="Title" class="text-danger"></span>
+    </div>
+
+    <div class="field-span-2">
+        <label asp-for="Description">Açıklama</label>
+        <textarea asp-for="Description" class="form-control" rows="5" maxlength="800"></textarea>
+        <span asp-validation-for="Description" class="text-danger"></span>
+    </div>
+
+    <div>
+        <label asp-for="Category">Kategori</label>
+        <select asp-for="Category" class="form-control">
+            @foreach (var category in Enum.GetValues<ProcessCategory>())
+            {
+                <option value="@category">@EnumDisplay.Category(category)</option>
+            }
+        </select>
+        <span asp-validation-for="Category" class="text-danger"></span>
+    </div>
+
+    <div>
+        <label asp-for="Status">Durum</label>
+        <select asp-for="Status" class="form-control">
+            @foreach (var status in Enum.GetValues<ProcessStatus>())
+            {
+                <option value="@status">@EnumDisplay.ProcessStatus(status)</option>
+            }
+        </select>
+        <span asp-validation-for="Status" class="text-danger"></span>
+    </div>
+
+    <div>
+        <label asp-for="DueDate">Bitiş tarihi</label>
+        <input asp-for="DueDate" class="form-control" />
+        <span asp-validation-for="DueDate" class="text-danger"></span>
+    </div>
+
+    <div>
+        <label asp-for="ProgressPercent">İlerleme: <output data-progress-output>@Model.ProgressPercent%</output></label>
+        <input asp-for="ProgressPercent" class="form-range" type="range" min="0" max="100" data-progress-input />
+        <span asp-validation-for="ProgressPercent" class="text-danger"></span>
+    </div>
+</div>
