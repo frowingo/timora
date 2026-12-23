@@ -8,13 +8,16 @@ simple queries without the app ever freezing.
 - [x] Cargo workspace, pinned toolchain and pinned GPUI Kit
 - [x] Main window: connections sidebar, query tabs, editor, output, status bar
 - [x] Agent memory, decisions and documentation
-- [x] CI workflow (it has not run yet; the repository has no remote)
+- [x] CI on macOS
+- [ ] CI on Linux, so cloud agents can rely on it (added, first run pending)
 
 ## Phase 1: SQL Server, end to end
 
-- [ ] Check that the SQL Server Docker image runs on Apple Silicon
+- [ ] A SQL Server container for driver tests, skipped with a clear message where
+  Docker is missing. Check on Apple Silicon as well
 - [ ] Driver contract in `timora-core` and the Tokio bridge
-- [ ] Add, test, save and delete a connection; password in the keychain
+- [ ] Add, test, save and delete a connection. Passwords go through a small
+  interface: the system keychain in the app, memory in tests
 - [ ] Explorer: databases, schemas, tables, estimated row counts
 - [ ] Run a query, show results in a virtualised table, show messages
 - [ ] Cancel a running query on the server

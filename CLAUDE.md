@@ -21,6 +21,22 @@ cargo fmt --all
 Use the same `--features` for tests and Clippy; changing features rebuilds
 dependencies. To see a UI change in the running app, see `docs/development.md`.
 
+On Linux, run `scripts/setup-linux.sh` once first.
+
+## How we work
+
+Most work is done by cloud agents, one at a time. The owner builds the result
+on a Mac and may push corrections, so read the recent commits before starting.
+
+- Take the next unchecked steps in `docs/roadmap.md`. Keep one pull request to
+  one step, or a few small related ones.
+- Work on a branch and open a pull request. Do not push to `master`, and leave
+  merging to the owner.
+- Never claim a check you could not run. List what still needs a Mac under
+  "Check on macOS" in the pull request: the window, menus and the keychain.
+- Leave the repository ready for an agent with no memory of this session: what
+  it needs to know belongs in `docs/`, not only in the pull request.
+
 ## Rules
 
 - Database work never runs on the UI thread, every query can be cancelled, and
@@ -36,6 +52,6 @@ dependencies. To see a UI change in the running app, see `docs/development.md`.
 ## Finishing a change
 
 - Run the tests, Clippy and format commands above.
-- Look at the running app after a visible change.
+- Look at the running app after a visible change, if the machine has a display.
 - Update `docs/roadmap.md` when a step is finished.
 - Add a file to `docs/decisions/` for a choice that would be costly to reverse.

@@ -17,11 +17,18 @@ env:
 
 jobs:
   check:
-    # The first supported platform. Add Windows and Linux when we ship them.
-    runs-on: macos-latest
+    # macOS is the platform we ship first. Linux keeps the code buildable for
+    # cloud agents, which work there.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: scripts/setup-linux.sh
       # rustup reads the version and components from rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

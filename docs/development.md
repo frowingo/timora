@@ -3,9 +3,15 @@
 ## Setup
 
 Install [rustup](https://rustup.rs); it picks the toolchain from
-`rust-toolchain.toml`. macOS also needs the Xcode command line tools. For
-Windows and Linux see the
-[GPUI Kit installation guide](https://gpui-kit.com/docs/installation).
+`rust-toolchain.toml`. The first build compiles GPUI and takes several minutes.
+
+- **macOS:** the Xcode command line tools.
+- **Ubuntu or Debian:** run `scripts/setup-linux.sh`, which also installs rustup.
+- **Windows:** see the
+  [GPUI Kit installation guide](https://gpui-kit.com/docs/installation).
+
+A machine without a display can build Timora and run every test, but cannot open
+the window.
 
 ## Seeing the app from a script
 
