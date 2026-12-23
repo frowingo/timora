@@ -1,0 +1,71 @@
+use gpui_kit::{
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Window,
+    component::{
+        ActiveTheme as _, Theme, TitleBar,
+        resizable::{h_resizable, resizable_panel},
+        status_bar::StatusBar,
+        v_flex,
+    },
+    div, px,
+};
+
+use crate::{
+    explorer::Explorer,
+    query::{CloseQuery, NewQuery, QueryPane},
+};
+
+/// The main window: connections on the left, queries on the right.
+///
+/// It only arranges features. Their state and logic live in their own modules.
+pub struct Workspace {
+    explorer: Entity<Explorer>,
+    queries: Entity<QueryPane>,
+    _appearance: Subscription,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Theme::sync_system_appearance(Some(window), cx);
+        Self {
+            explorer: cx.new(|_| Explorer),
+            queries: cx.new(|cx| QueryPane::new(window, cx)),
+            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            }),
+        }
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("workspace")
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            // Handled here rather than in the pane so that the commands work
+            // wherever the focus is.
+            .on_action(cx.listener(|this, _: &NewQuery, window, cx| {
+                this.queries.update(cx, |pane, cx| pane.open(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseQuery, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.close_active(window, cx));
+            }))
+            .child(TitleBar::new().child(div().text_sm().child("Timora")))
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("workspace-panels")
+                        .child(
+                            resizable_panel()
+                                .size(px(260.))
+                                .size_range(px(180.)..px(480.))
+                                .child(self.explorer.clone()),
+                        )
+                        .child(resizable_panel().child(self.queries.clone())),
+                ),
+            )
+            .child(StatusBar::new().left("Not connected"))
+    }
+}

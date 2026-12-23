@@ -1,0 +1,11 @@
+[package]
+name = "timora-core"
+description = "Shared models and the driver contract. No UI and no database client code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

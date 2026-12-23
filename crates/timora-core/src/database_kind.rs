@@ -1,0 +1,63 @@
+use std::fmt;
+
+/// A database product Timora plans to support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DatabaseKind {
+    SqlServer,
+    PostgreSql,
+    MongoDb,
+    MySql,
+    Sqlite,
+}
+
+impl DatabaseKind {
+    pub const ALL: [Self; 5] = [
+        Self::SqlServer,
+        Self::PostgreSql,
+        Self::MongoDb,
+        Self::MySql,
+        Self::Sqlite,
+    ];
+
+    /// The product's own spelling of its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SqlServer => "SQL Server",
+            Self::PostgreSql => "PostgreSQL",
+            Self::MongoDb => "MongoDB",
+            Self::MySql => "MySQL",
+            Self::Sqlite => "SQLite",
+        }
+    }
+
+    /// The port a new connection starts with, or `None` for file databases.
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Self::SqlServer => Some(1433),
+            Self::PostgreSql => Some(5432),
+            Self::MongoDb => Some(27017),
+            Self::MySql => Some(3306),
+            Self::Sqlite => None,
+        }
+    }
+}
+
+impl fmt::Display for DatabaseKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_file_databases_have_no_port() {
+        let without_port: Vec<_> = DatabaseKind::ALL
+            .into_iter()
+            .filter(|kind| kind.default_port().is_none())
+            .collect();
+        assert_eq!(without_port, [DatabaseKind::Sqlite]);
+    }
+}

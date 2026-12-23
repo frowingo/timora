@@ -1,0 +1,74 @@
+//! Application-wide shortcuts and the menu bar.
+
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
+
+use crate::query::{CloseQuery, NewQuery};
+
+actions!(timora, [Quit]);
+
+/// A shortcut using Command on macOS and Control elsewhere.
+///
+/// `KeyBinding::new` panics on GPUI's own `secondary-` prefix, which only
+/// `KeyBinding::load` understands.
+macro_rules! shortcut {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// Binds shortcuts and builds the menu bar.
+///
+/// The menu copies its shortcuts from the keymap when it is built, so the
+/// bindings must come first.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(shortcut!("q"), Quit, None),
+        KeyBinding::new(shortcut!("t"), NewQuery, None),
+        KeyBinding::new(shortcut!("w"), CloseQuery, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(vec![
+        Menu::new("Timora").items([MenuItem::action("Quit Timora", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("New Query", NewQuery),
+            MenuItem::action("Close Query", CloseQuery),
+        ]),
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{
+        AppContext as _, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
+    };
+
+    use crate::workspace::Workspace;
+
+    #[gpui_kit::test]
+    fn shortcuts_open_and_close_queries(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+        });
+        let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(window, cx));
+            Root::new(workspace, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("close-query", 2usize)).is_none());
+
+            window.press(shortcut!("t"), cx);
+            assert!(window.try_find(("close-query", 2usize)).is_some());
+
+            window.press(shortcut!("w"), cx);
+            assert!(window.try_find(("close-query", 2usize)).is_none());
+            assert!(window.try_find(("close-query", 1usize)).is_some());
+        })
+        .expect("the window is open");
+    }
+}
