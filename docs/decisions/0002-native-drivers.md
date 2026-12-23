@@ -1,6 +1,8 @@
 # 2. One native client library per database
 
-Date: 2026-12-23. Status: accepted, to be confirmed in phase 1.
+Date: 2026-12-23. Status: accepted. For `tiberius`, see what
+phase 1 found in [0003](0003-sql-server-messages.md) and
+[0004](0004-cancel-closes-the-connection.md).
 
 **Decision.** Use the established Rust client for each database behind our own
 contract: `tiberius`, `tokio-postgres`, `mongodb`, `mysql_async`, `rusqlite`.

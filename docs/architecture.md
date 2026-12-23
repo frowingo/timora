@@ -4,7 +4,7 @@
 
 | Crate | Owns | Must not contain |
 | --- | --- | --- |
-| `timora-core` | Shared models; from phase 1 the driver contract | UI or database client code |
+| `timora-core` | Shared models, the driver contract and the Tokio bridge | UI or database client code |
 | `timora-drivers` | One module per database | UI code |
 | `timora-app` | Windows, views and commands | Queries built for a specific database |
 
@@ -15,33 +15,58 @@ crate when it has enough code to benefit, not before.
 
 ## Staying responsive
 
-This is the reason Timora exists. **Status: planned for phase 1.**
+This is the reason Timora exists. The code is in `timora-core/src/bridge.rs`.
 
-- Drivers run on a Tokio runtime with its own threads. The UI thread only sends
-  requests and receives events.
+- Drivers run on a Tokio runtime with its own threads (`DriverRuntime`). The UI
+  thread only sends requests, which never waits, and receives events.
 - Rows arrive in batches over a bounded channel, so a fast server cannot fill
-  memory while the UI is busy.
+  memory while the UI is busy. A driver waits while the channel is full.
 - Each query has a row limit (default 1,000). The UI says when it was reached.
 - Every running query can be cancelled, and cancelling reaches the server.
 - Every request carries an identity. A late answer for a closed tab or an older
   request is dropped.
 - A failing driver task ends its own connection with an error, not the app.
 
+### Using a session
+
+`DriverRuntime::open` returns a `Session` to send requests, the `Events` to read
+and a `RequestHandle` for the connection attempt. The app does not use them yet.
+
+- A session is one connection and runs one request at a time. The explorer and
+  each query tab need their own.
+- Keep the `RequestHandle` where the answer is shown. Dropping it cancels the
+  request and drops its unread events.
+- Every request ends with one `Finished` event. When `Events::recv` returns
+  `None` the session is over: open a new one.
+- Expect that after cancelling a SQL Server query. See
+  `docs/decisions/0004-cancel-closes-the-connection.md`.
+
 ## Driver contract
 
-**Status: to be designed in phase 1.** It has to fit both SQL and MongoDB:
+`Driver` and `Connection` in `timora-core/src/driver.rs`. It has to fit both SQL
+and MongoDB:
 
 - Results are either a table or a list of documents. Documents are not forced
   into columns inside the driver.
-- A driver states what it supports instead of pretending every database has
-  schemas or SQL.
+- A driver states what it supports (`Capabilities`) instead of pretending every
+  database has schemas or SQL.
 - Listing objects and counting rows are separate calls, so a slow count never
   delays the list.
+- Drivers write results to a `QueryOutput`, which applies the limits and builds
+  the batches the same way for all of them.
+
+### Row limit
+
+The limit counts the rows of all results of a query together. Past it, the SQL
+Server driver reads on and drops the rows. Stopping the query instead would
+skip the statements that follow, or undo a change that returns rows. So a
+`SELECT` on a large table keeps the server busy after its first 1,000 rows, until
+it ends or the user cancels it. A MongoDB driver can close its cursor.
 
 ## Row counts
 
 The explorer shows the server's estimate, marked with `~`. An exact count runs
-only when the user asks. `RowCount` in `timora-core` keeps the two apart.
+only when the user asks, and is not part of the contract yet. `RowCount` in `timora-core` keeps the two apart.
 
 | Database | Estimate from |
 | --- | --- |

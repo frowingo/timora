@@ -13,14 +13,20 @@ simple queries without the app ever freezing.
 
 ## Phase 1: SQL Server, end to end
 
-- [ ] A SQL Server container for driver tests, skipped with a clear message where
-  Docker is missing. Check on Apple Silicon as well
-- [ ] Driver contract in `timora-core` and the Tokio bridge
+- [x] A SQL Server container for driver tests, skipped with a clear message where
+  Docker is missing
+- [ ] Run the driver tests on Apple Silicon
+- [x] Driver contract in `timora-core` and the Tokio bridge
+- [x] SQL Server driver: connect, list, estimate row counts, query, messages,
+  cancel. The steps below connect it to the interface
+- [ ] Decide whether to patch `tiberius`, so that a cancelled query keeps its
+  connection. See `docs/decisions/0004-cancel-closes-the-connection.md`
 - [ ] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
 - [ ] Explorer: databases, schemas, tables, estimated row counts
 - [ ] Run a query, show results in a virtualised table, show messages
-- [ ] Cancel a running query on the server
+- [ ] Cancel a running query from the interface, then reconnect and say that the
+  session was reset
 - [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
   statement loses its colours
 - [ ] Ask before closing a tab that has text in it (it is lost today)
@@ -38,6 +44,7 @@ simple queries without the app ever freezing.
 ## Phase 4: v0.1
 
 - [ ] Tests for very large results, dropped connections and slow servers
+- [ ] Limit the size of a single value. Only the number of rows is limited today
 - [ ] macOS app bundle
 
 ## Later

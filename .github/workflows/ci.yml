@@ -29,6 +29,10 @@ jobs:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: scripts/setup-linux.sh
+      # The macOS runners have no Docker and skip the SQL Server tests. On Linux
+      # a skipped test would hide a problem, so it fails there.
+      - if: runner.os == 'Linux'
+        run: echo "TIMORA_REQUIRE_DOCKER=1" >> "$GITHUB_ENV"
       # rustup reads the version and components from rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

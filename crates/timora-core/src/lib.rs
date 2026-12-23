@@ -1,9 +1,27 @@
-//! Shared models and, from phase 1, the driver contract.
+//! Shared models, the driver contract and the bridge that runs drivers off the
+//! UI thread.
 //!
 //! This crate must not depend on the UI or on any database client library.
 
+mod bridge;
+mod connection;
 mod database_kind;
+mod driver;
+mod error;
+mod output;
 mod row_count;
+mod value;
 
+pub use bridge::{
+    Answer, DriverRuntime, Event, EventKind, Events, RequestHandle, RequestId, Session,
+};
+pub use connection::ConnectionOptions;
 pub use database_kind::DatabaseKind;
+pub use driver::{
+    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Scope, Table,
+    TableRowCount,
+};
+pub use error::{DriverError, ErrorKind};
+pub use output::{Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, ServerMessage};
 pub use row_count::RowCount;
+pub use value::{Column, Document, Row, Value};

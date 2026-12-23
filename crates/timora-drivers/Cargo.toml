@@ -7,5 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+secrecy.workspace = true
+tiberius.workspace = true
+timora-core.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
+tracing.workspace = true
+
 [lints]
 workspace = true

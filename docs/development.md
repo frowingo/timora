@@ -13,6 +13,19 @@ Install [rustup](https://rustup.rs); it picks the toolchain from
 A machine without a display can build Timora and run every test, but cannot open
 the window.
 
+## SQL Server tests
+
+`cargo test -p timora-drivers` starts SQL Server 2022 in a container and removes
+it at the end. The first run downloads the image. Each run has its own
+container, port and random password, so runs do not disturb each other.
+
+Without Docker these tests print `SKIPPED` and pass. Set
+`TIMORA_REQUIRE_DOCKER=1` to make that a failure, as CI does on Linux. A cloud
+agent may have Docker installed but not running; start it with `dockerd &`.
+
+There is no ARM image. On Apple Silicon Docker has to translate it, which has
+not been tried yet.
+
 ## Seeing the app from a script
 
 The `driver` feature controls the real app without moving the pointer. It works
