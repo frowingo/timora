@@ -9,7 +9,8 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{AppContext as _, Context, SharedString, Task, actions};
 use secrecy::SecretString;
 use timora_core::{
-    ConnectionOptions, DatabaseKind, Driver, DriverRuntime, Events, RequestHandle, Session,
+    Capabilities, ConnectionOptions, DatabaseKind, Driver, DriverError, DriverRuntime, ErrorKind,
+    Events, RequestHandle, Session,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -19,6 +20,53 @@ pub use passwords::{Keychain, Passwords};
 use file::Loaded;
 
 actions!(connections, [AddConnection]);
+
+/// What went wrong, in a few words and in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub title: &'static str,
+    pub message: SharedString,
+}
+
+impl Problem {
+    pub fn unexpected_answer() -> Self {
+        Self {
+            title: "Unexpected answer",
+            message: "The database driver answered something else than it was asked.".into(),
+        }
+    }
+
+    fn password(message: String) -> Self {
+        Self {
+            title: "No password",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<&DriverError> for Problem {
+    fn from(error: &DriverError) -> Self {
+        let title = match error.kind {
+            ErrorKind::Connect => "Couldn’t reach the server",
+            ErrorKind::Certificate => "The server’s certificate is not trusted",
+            ErrorKind::Authentication => "Sign-in failed",
+            ErrorKind::ConnectionLost => "Connection lost",
+            ErrorKind::Cancelled => "Cancelled",
+            ErrorKind::Server | ErrorKind::Unsupported | ErrorKind::Internal => "Couldn’t load",
+        };
+        let end = match error.message.ends_with('.') {
+            true => "",
+            false => ".",
+        };
+        Self {
+            title,
+            message: format!("{}{end}", error.message).into(),
+        }
+    }
+}
+
+/// A session, its connection attempt and what it reports.
+pub type Opened = (Session, RequestHandle, Events);
 
 /// The saved connections, and what is needed to test and change them.
 pub struct Connections {
@@ -90,9 +138,49 @@ impl Connections {
         self.driver.kind()
     }
 
+    pub fn capabilities(&self) -> Capabilities {
+        self.driver.capabilities()
+    }
+
     /// Starts connecting, to see whether it works.
-    pub fn test(&self, options: ConnectionOptions) -> (Session, RequestHandle, Events) {
+    pub fn test(&self, options: ConnectionOptions) -> Opened {
         self.runtime.open(Arc::clone(&self.driver), options)
+    }
+
+    /// Reads the password and starts connecting. Dropping the task stops both.
+    pub fn open(
+        &self,
+        connection: &SavedConnection,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Opened, Problem>> {
+        let load_password = self.passwords.load(connection.id, cx);
+        let connection = connection.clone();
+        cx.spawn(async move |this, cx| {
+            let password = load_password
+                .await
+                .map_err(|error| {
+                    Problem::password(format!(
+                        "The system keychain did not give the password. {error}"
+                    ))
+                })?
+                .ok_or_else(|| {
+                    Problem::password(
+                        "The system keychain has no password for this connection. Delete the \
+                         connection and add it again."
+                            .into(),
+                    )
+                })?;
+            let options = ConnectionOptions {
+                host: connection.host,
+                port: connection.port,
+                database: connection.database,
+                user: connection.user,
+                password,
+                trust_server_certificate: connection.trust_server_certificate,
+            };
+            this.update(cx, |this, _| this.test(options))
+                .map_err(|_| Problem::from(&DriverError::connection_lost()))
+        })
     }
 
     /// Saves the password first, so that no connection is listed without one.
@@ -171,4 +259,4 @@ impl Connections {
 }
 
 #[cfg(test)]
-pub mod tests;
+mod tests;

@@ -29,7 +29,7 @@ use timora_core::{
     Answer, ConnectionOptions, DriverError, ErrorKind, EventKind, RequestHandle, Session,
 };
 
-use super::{ConnectionId, Connections, SavedConnection};
+use super::{ConnectionId, Connections, Problem, SavedConnection};
 
 /// Opens the dialog for a new connection.
 pub fn open_form(connections: &Entity<Connections>, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -356,24 +356,16 @@ impl ConnectionForm {
         let Test::Failed(error) = &self.test else {
             return None;
         };
-        let (title, advice) = match error.kind {
-            ErrorKind::Connect => (
-                "Couldn’t reach the server",
-                "Check the server name, the port and your network.",
-            ),
-            ErrorKind::Authentication => ("Sign-in failed", "Check the user name and password."),
-            ErrorKind::Certificate => (
-                "The server’s certificate is not trusted",
-                "If you know this server, turn on “Trust server certificate”.",
-            ),
-            _ => ("The test failed", ""),
+        let advice = match error.kind {
+            ErrorKind::Connect => " Check the server name, the port and your network.",
+            ErrorKind::Authentication => " Check the user name and password.",
+            ErrorKind::Certificate => {
+                " If you know this server, turn on “Trust server certificate”."
+            }
+            _ => "",
         };
-        let end = match error.message.ends_with('.') {
-            true => "",
-            false => ".",
-        };
-        let message = format!("{}{end} {advice}", error.message);
-        Some((title, message.trim_end().to_owned().into()))
+        let Problem { title, message } = Problem::from(error);
+        Some((title, format!("{message}{advice}").into()))
     }
 }
 

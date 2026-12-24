@@ -4,6 +4,8 @@ mod commands;
 mod connections;
 mod explorer;
 mod query;
+#[cfg(test)]
+mod testing;
 mod workspace;
 
 use std::{rc::Rc, sync::Arc};
