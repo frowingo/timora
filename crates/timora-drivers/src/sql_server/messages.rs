@@ -20,10 +20,10 @@ use tracing::{
 
 const TARGET: &str = "tiberius::tds::stream::token";
 
-/// The line in tiberius 0.13.0 that reports an informational message. Another
+/// The line in our copy of tiberius that reports an informational message. Another
 /// line uses the same level for changes such as `USE`, so only the line tells
-/// them apart. The integration tests fail if an upgrade moves it.
-const INFO_LINE: u32 = 405;
+/// them apart. The integration tests fail if an upgrade or a patch moves it.
+const INFO_LINE: u32 = 404;
 
 /// The messages of one request.
 #[derive(Default)]

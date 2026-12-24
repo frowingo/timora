@@ -1,0 +1,36 @@
+# Looks after the patched copy of tiberius, so that nobody has to remember it.
+# See docs/decisions/0005-patched-tiberius.md.
+name: Patched tiberius
+
+on:
+  schedule:
+    # Mondays. Only runs from the default branch.
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+  # Tries the check itself, without opening issues.
+  pull_request:
+    paths:
+      - vendor/**
+      - scripts/*tiberius*
+      - .github/workflows/tiberius.yml
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: The copy is the published crate plus our patch
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' vendor/tiberius/Cargo.toml | head -1)
+          scripts/vendor-tiberius.sh "$version"
+          test -z "$(git status --porcelain vendor)" || { git diff --stat vendor; exit 1; }
+      - name: New releases and security advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPEN_ISSUES: ${{ github.event_name != 'pull_request' && '--open-issues' || '' }}
+        run: scripts/check-tiberius.py $OPEN_ISSUES

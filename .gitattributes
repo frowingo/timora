@@ -1,0 +1,2 @@
+# Copied code: keep it out of diffs and language statistics.
+vendor/tiberius/** linguist-vendored linguist-generated -text

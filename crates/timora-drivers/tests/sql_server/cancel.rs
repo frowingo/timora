@@ -108,10 +108,7 @@ async fn the_signal_stops_the_server_and_a_client_that_stops_waiting_does_not() 
     sleep(Duration::from_secs(2)).await;
     assert!(watcher.is_running(session).await);
 
-    // tiberius 0.13 sends the signal and then fails to read the confirmation.
-    // When this starts to succeed, read decision 0004 again.
-    let confirmed = client.cancel_query().await;
-    assert!(confirmed.is_err(), "tiberius now reads the confirmation");
+    client.cancel_query().await.unwrap();
     watcher.wait_until_running(session, false).await;
     let connected =
         format!("SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = {session}");
@@ -144,15 +141,39 @@ async fn cancelling_stops_changes_from_being_made() {
     assert_eq!(watcher.number(count).await, rows);
 }
 
-/// Repeated, because it depends on how far the response has been read.
 #[tokio::test]
-async fn cancelling_while_rows_arrive_stops_the_query() {
+async fn a_cancelled_query_keeps_the_session_and_its_transaction() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    let session = database.number(SESSION_ID).await;
+    database.rows("CREATE TABLE #kept (id int)").await;
+
+    // The server reports the new transaction in the response that is cancelled.
+    let request = database.session.run_query(QueryRequest::new(
+        "BEGIN TRANSACTION; INSERT #kept VALUES (1); WAITFOR DELAY '00:01:00'",
+    ));
+    sleep(Duration::from_millis(500)).await;
+    request.cancel();
+    let outcome = database.finish(&request).await;
+    assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
+
+    assert_eq!(database.number(SESSION_ID).await, session);
+    assert_eq!(database.number("SELECT @@TRANCOUNT").await, 1);
+    assert_eq!(database.number("SELECT COUNT(*) FROM #kept").await, 1);
+    database.rows("ROLLBACK").await;
+    assert_eq!(database.number("SELECT COUNT(*) FROM #kept").await, 0);
+}
+
+/// Repeated, because it depends on how far the response has been read. Many of
+/// these cancel inside a row.
+#[tokio::test]
+async fn cancelling_while_rows_arrive_keeps_the_session() {
     let Some(server) = server().await else { return };
     let mut watcher = Database::open(server).await.unwrap();
+    let mut database = Database::open(server).await.unwrap();
+    let session = database.number(SESSION_ID).await;
 
-    for round in 0..10 {
-        let mut database = Database::open(server).await.unwrap();
-        let session = database.number(SESSION_ID).await;
+    for round in 0..30 {
         let mut query = QueryRequest::new(
             "SELECT a.name, b.name, REPLICATE('y', a.column_id * 7 % 500)
              FROM sys.all_columns a CROSS JOIN sys.all_columns b",
@@ -166,17 +187,18 @@ async fn cancelling_while_rows_arrive_stops_the_query() {
                 break;
             }
         }
-        sleep(Duration::from_millis(round * 5)).await;
+        sleep(Duration::from_millis(round * 2)).await;
         request.cancel();
         let outcome = database.finish(&request).await;
 
         assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
-        watcher.wait_until_running(session, false).await;
+        assert!(!watcher.is_running(session).await, "round {round}");
+        assert_eq!(database.number(SESSION_ID).await, session, "round {round}");
     }
 }
 
 /// Cancelling races with the end of the query. Whoever wins, the next request
-/// gets its own answer and not a leftover, or the session says it has ended.
+/// gets its own answer and not a leftover.
 #[tokio::test]
 async fn cancelling_a_query_that_is_just_ending_never_mixes_up_answers() {
     let Some(server) = server().await else { return };
@@ -191,23 +213,8 @@ async fn cancelling_a_query_that_is_just_ending_never_mixes_up_answers() {
         database.finish(&request).await;
 
         let sql = format!("SELECT {round}");
-        let check = database.session.run_query(QueryRequest::new(sql));
-        match database.next().await {
-            None => {
-                database = Database::open(server).await.unwrap();
-            }
-            Some(first) => {
-                assert_eq!(first.request, check.id());
-                if let EventKind::Finished(result) = first.kind {
-                    assert_eq!(result.unwrap_err().kind, ErrorKind::ConnectionLost);
-                    database = Database::open(server).await.unwrap();
-                } else {
-                    let outcome = database.finish(&check).await;
-                    let expected = i64::try_from(round).unwrap();
-                    assert_eq!(outcome.rows(), [[timora_core::Value::Int(expected)]]);
-                }
-            }
-        }
+        let expected = i64::try_from(round).unwrap();
+        assert_eq!(database.number(&sql).await, expected);
     }
 }
 
@@ -233,4 +240,5 @@ async fn cancelling_an_endless_print_stops_it() {
 
     assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
     watcher.wait_until_running(session, false).await;
+    assert_eq!(database.number(SESSION_ID).await, session);
 }

@@ -19,14 +19,14 @@ simple queries without the app ever freezing.
 - [x] Driver contract in `timora-core` and the Tokio bridge
 - [x] SQL Server driver: connect, list, estimate row counts, query, messages,
   cancel. The steps below connect it to the interface
-- [ ] Decide whether to patch `tiberius`, so that a cancelled query keeps its
-  connection. See `docs/decisions/0004-cancel-closes-the-connection.md`
+- [x] Patch `tiberius`, so that a cancelled query keeps its connection. See
+  `docs/decisions/0005-patched-tiberius.md`
 - [ ] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
 - [ ] Explorer: databases, schemas, tables, estimated row counts
 - [ ] Run a query, show results in a virtualised table, show messages
-- [ ] Cancel a running query from the interface, then reconnect and say that the
-  session was reset
+- [ ] Cancel a running query from the interface. If the session ends, reconnect
+  and say that it was reset
 - [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
   statement loses its colours
 - [ ] Ask before closing a tab that has text in it (it is lost today)

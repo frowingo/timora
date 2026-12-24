@@ -298,19 +298,13 @@ async fn try_read_response(
 
 /// Tells the server to stop the current request and waits until it has. Returns
 /// whether the connection can be used again.
-///
-/// With tiberius 0.13 it usually cannot. SQL Server ends the response and then
-/// confirms the signal in a message of its own, but tiberius stops reading
-/// after the first. The next query would get the confirmation as its answer,
-/// and the one after that the answer of the query before it. See
-/// `docs/decisions/0004-cancel-closes-the-connection.md`.
 async fn stop_request(client: &mut SqlClient, check: u64) -> bool {
     // Sends an attention signal, SQL Server's own way to cancel.
     if client.cancel_query().await.is_err() {
         return false;
     }
-    // Success is no proof either: the response may have been left inside a row
-    // whose rest looked like the confirmation. An answer to a new question is.
+    // A leftover of the old response would be shown as the result of the next
+    // query. The right answer to a new question proves that there is none.
     let expected = check.to_string();
     let Ok(stream) = client.simple_query(format!("SELECT '{expected}'")).await else {
         return false;

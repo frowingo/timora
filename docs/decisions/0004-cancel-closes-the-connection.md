@@ -1,7 +1,7 @@
 # 4. Cancelling a SQL Server query closes its connection
 
-Date: 2026-12-23. Status: accepted as a safe start; the owner decides whether to
-go further.
+Date: 2026-12-23. Status: replaced by [0005](0005-patched-tiberius.md) on
+2026-12-24.
 
 **What we found.** `Client::cancel_query` in `tiberius` 0.13.0 does stop the
 query on the server. We tested this against SQL Server 2022. But it cannot keep

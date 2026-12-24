@@ -38,8 +38,8 @@ and a `RequestHandle` for the connection attempt. The app does not use them yet.
   request and drops its unread events.
 - Every request ends with one `Finished` event. When `Events::recv` returns
   `None` the session is over: open a new one.
-- Expect that after cancelling a SQL Server query. See
-  `docs/decisions/0004-cancel-closes-the-connection.md`.
+- A cancelled SQL Server query keeps its session, unless the server does not
+  confirm within five seconds, for example while it undoes a large change.
 
 ## Driver contract
 

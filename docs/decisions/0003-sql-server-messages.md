@@ -16,5 +16,5 @@ and this needs no copy of the library.
 the text is available, not the number, severity or line of a message. The number
 of affected rows (`5 rows affected`) is not available for queries at all.
 
-**Revisit if** `tiberius` returns messages itself, or we patch it for
-[0004](0004-cancel-closes-the-connection.md) anyway.
+**Revisit if** `tiberius` returns messages itself. Since
+[0005](0005-patched-tiberius.md) we could also add this to our patch.
