@@ -55,7 +55,7 @@ impl Driver for SqlServer {
                 client: Some(client),
                 checks: 0,
             })),
-            Ok(Err(error)) => Err(connect_error(error)),
+            Ok(Err(error)) => Err(connect_error(error, options)),
             Err(_) => Err(DriverError::new(
                 ErrorKind::Connect,
                 format!(
@@ -368,7 +368,19 @@ impl Target<'_> {
     }
 }
 
-fn connect_error(error: Error) -> DriverError {
+fn connect_error(error: Error, options: &ConnectionOptions) -> DriverError {
+    match &error {
+        Error::Tls(text) if !options.trust_server_certificate && text.contains("certificate") => {
+            return DriverError::new(ErrorKind::Certificate, certificate_message(text));
+        }
+        Error::Io { message, .. } => {
+            return DriverError::new(
+                ErrorKind::Connect,
+                format!("{}:{}: {message}", options.host, options.port),
+            );
+        }
+        _ => {}
+    }
     let kind = match error.code() {
         // Login failed; untrusted domain; locked out; password expired; password
         // must be changed.
@@ -378,6 +390,19 @@ fn connect_error(error: Error) -> DriverError {
     DriverError {
         code: error.code(),
         ..DriverError::new(kind, text_of(&error))
+    }
+}
+
+/// Keeps the reason from `tiberius` and leaves out its advice, which is about
+/// calling its functions.
+fn certificate_message(text: &str) -> String {
+    let reason = text
+        .split_once("handshake: ")
+        .and_then(|(_, rest)| rest.split_once(" To connect anyway"))
+        .map(|(reason, _)| reason.trim_end_matches('.'));
+    match reason {
+        Some(reason) => format!("The server's certificate could not be verified: {reason}."),
+        None => "The server's certificate could not be verified.".into(),
     }
 }
 

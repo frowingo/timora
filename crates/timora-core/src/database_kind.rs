@@ -1,7 +1,12 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// A database product Timora plans to support.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// Saved connections store these names, so renaming one breaks existing files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DatabaseKind {
     SqlServer,
     PostgreSql,

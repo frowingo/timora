@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    connections::{AddConnection, Connections, open_form},
     explorer::Explorer,
     query::{CloseQuery, NewQuery, QueryPane},
 };
@@ -19,16 +20,22 @@ use crate::{
 ///
 /// It only arranges features. Their state and logic live in their own modules.
 pub struct Workspace {
+    connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
     _appearance: Subscription,
 }
 
 impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        connections: Entity<Connections>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Theme::sync_system_appearance(Some(window), cx);
         Self {
-            explorer: cx.new(|_| Explorer),
+            explorer: cx.new(|cx| Explorer::new(connections.clone(), cx)),
+            connections,
             queries: cx.new(|cx| QueryPane::new(window, cx)),
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
@@ -52,6 +59,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseQuery, window, cx| {
                 this.queries
                     .update(cx, |pane, cx| pane.close_active(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &AddConnection, window, cx| {
+                open_form(&this.connections, window, cx);
             }))
             .child(TitleBar::new().child(div().text_sm().child("Timora")))
             .child(

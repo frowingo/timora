@@ -21,8 +21,9 @@ simple queries without the app ever freezing.
   cancel. The steps below connect it to the interface
 - [x] Patch `tiberius`, so that a cancelled query keeps its connection. See
   `docs/decisions/0005-patched-tiberius.md`
-- [ ] Add, test, save and delete a connection. Passwords go through a small
+- [x] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
+- [ ] Edit a saved connection
 - [ ] Explorer: databases, schemas, tables, estimated row counts
 - [ ] Run a query, show results in a virtualised table, show messages
 - [ ] Cancel a running query from the interface. If the session ends, reconnect

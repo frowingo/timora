@@ -136,8 +136,14 @@ async fn an_unverified_certificate_is_refused_unless_trusted() {
 
     let error = Database::open(&options).await.err().unwrap();
 
-    assert_eq!(error.kind, ErrorKind::Connect);
-    assert!(error.message.contains("certificate"), "{error}");
+    assert_eq!(error.kind, ErrorKind::Certificate);
+    assert!(
+        error
+            .message
+            .starts_with("The server's certificate could not be verified: "),
+        "{error}"
+    );
+    assert!(!error.message.contains("Config::"), "{error}");
 }
 
 /// Needs no server.
