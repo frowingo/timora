@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 default-members = ["crates/timora-app"]
 
 [workspace.package]
@@ -15,6 +16,24 @@ publish = false
 # Pinned on purpose: GPUI Kit moves fast. See docs/decisions/0001-gpui-kit.md.
 gpui-kit = "=1.1.0"
 
+# Pinned on purpose: the driver depends on details of this version. See
+# docs/decisions/0003-sql-server-messages.md and 0005. It uses rustls because,
+# according to its README, the macOS system library does not work with SQL Server.
+tiberius = { version = "=0.13.0", default-features = false, features = ["rustls", "tds80"] }
+
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+secrecy = "0.10"
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7", default-features = false }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+timora-core = { path = "crates/timora-core" }
+
+# Written by scripts/vendor-tiberius.sh; do not edit it by hand.
+[patch.crates-io]
+tiberius = { path = "vendor/tiberius" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
@@ -23,7 +42,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 # Debug builds leave rendering code unoptimised, which makes the UI feel slow.
-# Optimise only the framework crates; our own code stays fast to compile.
+# Optimise only the crates that matter; our own code stays fast to compile.
 [profile.dev.package]
 gpui = { opt-level = 3 }
 gpui_platform = { opt-level = 3 }
@@ -31,3 +50,5 @@ gpui-base = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
 taffy = { opt-level = 3 }
+# Reads every row of a result.
+tiberius = { opt-level = 3 }

@@ -1,0 +1,187 @@
+--- a/src/client/connection.rs
++++ b/src/client/connection.rs
+@@ -83,6 +83,10 @@
+     ///
+     /// [`ensure_not_poisoned`]: Self::ensure_not_poisoned
+     command_desync: Arc<AtomicBool>,
++    /// Set while a token is being decoded. If the reading future is dropped in
++    /// between, the rest of the token is unread and the next byte is not the
++    /// start of a token.
++    mid_token: bool,
+ }
+ 
+ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Debug for Connection<S> {
+@@ -175,6 +179,7 @@
+             buf: BytesMut::new(),
+             poisoned: false,
+             command_desync: Arc::new(AtomicBool::new(false)),
++            mid_token: false,
+         };
+ 
+         let fed_auth_required = matches!(config.auth, AuthMethod::AADToken(_));
+@@ -338,6 +343,10 @@
+         Arc::clone(&self.command_desync)
+     }
+ 
++    pub(crate) fn set_mid_token(&mut self, mid_token: bool) {
++        self.mid_token = mid_token;
++    }
++
+     /// Marks the connection poisoned for the duration of a multi-packet write.
+     ///
+     /// Exposed to the bulk-load write path (`BulkLoadRequest`), which writes its
+@@ -431,7 +440,7 @@
+     /// The Attention message carries no payload, so it is written to the wire
+     /// as a single end-of-message packet. Draining the acknowledgement leaves
+     /// the connection clean and ready to be reused for further queries.
+-    pub(crate) async fn cancel_request(&mut self) -> crate::Result<TokenDone> {
++    pub(crate) async fn cancel_request(&mut self) -> crate::Result<()> {
+         // Consistency with the other write paths (`send`,
+         // `send_sensitive_login`, `flush_stream`): if a previous multi-packet
+         // write was interrupted, the connection is already desynced with a
+@@ -457,7 +466,53 @@
+         self.flush_sink().await?;
+         self.poisoned = false;
+ 
+-        TokenStream::new(self).flush_done_attention().await
++        if self.mid_token {
++            return self.skip_to_attention_ack().await;
++        }
++        // The server may end the interrupted response in one message and
++        // acknowledge the signal in the next.
++        while !TokenStream::new(self).flush_done_attention().await? {
++            self.flushed = false;
++        }
++
++        Ok(())
++    }
++
++    /// Reads up to the acknowledgement of an Attention signal without decoding
++    /// tokens, for when the last reader stopped inside of one. Every message
++    /// ends with a DONE token, so its last bytes tell whether it is the one.
++    async fn skip_to_attention_ack(&mut self) -> crate::Result<()> {
++        const DONE_ATTN: u8 = 0x20;
++        // Type, status, command and row count; see `TokenDone::decode`.
++        let done_len = if self.context.version() >= codec::FeatureLevel::SqlServer2005 {
++            13
++        } else {
++            9
++        };
++
++        let mut tail = self.buf.split();
++        loop {
++            let packet = self.try_next().await?.ok_or_else(|| {
++                crate::Error::Protocol(
++                    "the connection ended before the Attention signal was acknowledged".into(),
++                )
++            })?;
++            let last = packet.is_last();
++            let (_, payload) = packet.into_parts();
++            tail.extend_from_slice(&payload);
++            let _ = tail.split_to(tail.len().saturating_sub(done_len));
++
++            if last {
++                let acknowledged = tail.len() == done_len
++                    && matches!(tail[0], 0xfd..=0xff)
++                    && tail[1] & DONE_ATTN != 0;
++                if acknowledged {
++                    self.mid_token = false;
++                    return Ok(());
++                }
++                tail.clear();
++            }
++        }
+     }
+ 
+     /// Cleans the packet stream from previous use. It is important to use the
+@@ -479,6 +534,7 @@
+         // if a previous result stream was dropped part-way through a value
+         // (the lost bytes belonged to a packet we are discarding anyway).
+         self.buf.truncate(0);
++        self.mid_token = false;
+ 
+         if self.flushed {
+             return Ok(());
+@@ -897,6 +953,7 @@
+                     buf: BytesMut::new(),
+                     poisoned: false,
+                     command_desync,
++                    mid_token: false,
+                 })
+             }
+         }
+@@ -943,6 +1000,7 @@
+             buf: BytesMut::new(),
+             poisoned,
+             command_desync: Arc::new(AtomicBool::new(false)),
++            mid_token: false,
+         }
+     }
+ }
+--- a/src/tds/stream/token.rs
++++ b/src/tds/stream/token.rs
+@@ -213,29 +213,28 @@
+         }
+     }
+ 
+-    /// Drain the token stream after a client Attention signal has been sent,
+-    /// discarding every remaining token of the cancelled request until the
+-    /// acknowledging DONE token (with the `DONE_ATTN` status bit set) is
+-    /// received, per MS-TDS section 2.2.1.6. Returns that DONE token so the
+-    /// connection is left clean and ready for reuse.
+-    pub(crate) async fn flush_done_attention(self) -> crate::Result<TokenDone> {
++    /// Reads one response message after a client Attention signal has been sent
++    /// and discards its tokens. Returns whether it held the acknowledging DONE
++    /// token (with the `DONE_ATTN` status bit set, MS-TDS section 2.2.1.6).
++    ///
++    /// The message may be the interrupted response itself, in which case the
++    /// acknowledgement can follow in a message of its own.
++    pub(crate) async fn flush_done_attention(self) -> crate::Result<bool> {
+         let mut stream = self.try_unfold();
+ 
+         loop {
+-            match stream.try_next().await? {
+-                Some(ReceivedToken::Done(token))
+-                | Some(ReceivedToken::DoneProc(token))
+-                | Some(ReceivedToken::DoneInProc(token))
++            match stream.try_next().await {
++                Ok(Some(ReceivedToken::Done(token)))
++                | Ok(Some(ReceivedToken::DoneProc(token)))
++                | Ok(Some(ReceivedToken::DoneInProc(token)))
+                     if token.is_attention() =>
+                 {
+-                    return Ok(token);
+-                }
+-                Some(_) => (),
+-                None => {
+-                    return Err(crate::Error::Protocol(
+-                        "Never got a DONE token acknowledging the Attention signal.".into(),
+-                    ))
++                    return Ok(true);
+                 }
++                Ok(Some(_)) => (),
++                // A server error is reported at the end of its message.
++                Ok(None) | Err(Error::Server(_)) => return Ok(false),
++                Err(error) => return Err(error),
+             }
+         }
+     }
+@@ -480,6 +479,9 @@
+             let ty = TokenType::try_from(ty_byte)
+                 .map_err(|_| Error::Protocol(format!("invalid token type {:x}", ty_byte).into()))?;
+ 
++            // Stays set if this future is dropped before the token is complete.
++            this.conn.set_mid_token(true);
++
+             let token = match ty {
+                 TokenType::ReturnStatus => this.get_return_status().await?,
+                 TokenType::ColMetaData => this.get_col_metadata().await?,
+@@ -509,6 +511,8 @@
+                 // are already rejected by the `TokenType::try_from` above.
+             };
+ 
++            this.conn.set_mid_token(false);
++
+             Ok(Some((token, this)))
+         });
+ 

@@ -1,0 +1,199 @@
+use std::{mem, time::Duration};
+
+use tokio::time::{Instant, sleep_until};
+
+use crate::{Column, Document, DriverError, Row, bridge::EventSink};
+
+/// The most messages delivered for one query. A loop that prints must not fill
+/// the memory of the app.
+pub const MESSAGE_LIMIT: usize = 1_000;
+
+const BATCH_SIZE: usize = 200;
+
+/// How long a row may wait for its batch to fill up.
+const BATCH_DELAY: Duration = Duration::from_millis(100);
+
+/// What a running query produces, in the server's order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueryEvent {
+    /// A table begins. The rows up to the next result belong to it.
+    TableStarted(Vec<Column>),
+    Rows(Vec<Row>),
+    /// A list of documents begins.
+    DocumentsStarted,
+    Documents(Vec<Document>),
+    Message(ServerMessage),
+    /// There are more messages than [`MESSAGE_LIMIT`]; the rest is dropped.
+    MessageLimitReached,
+    /// There are more rows than the limit; the rest is dropped. The query may
+    /// still be running.
+    RowLimitReached(usize),
+}
+
+/// Text the server sent besides the results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerMessage {
+    pub kind: MessageKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    Info,
+    /// A further error of a query that failed. The first one is its result.
+    Error,
+}
+
+/// The query was cancelled, or nobody is listening any more. The driver stops
+/// the query on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted;
+
+impl From<Interrupted> for DriverError {
+    fn from(_: Interrupted) -> Self {
+        Self::cancelled()
+    }
+}
+
+/// Takes the results of one query from a driver.
+///
+/// It applies the limits and builds the batches, so every driver behaves the
+/// same. Its methods wait while the interface is behind, which in turn slows
+/// down the server.
+pub struct QueryOutput {
+    sink: EventSink,
+    batch: Batch,
+    batch_due: Option<Instant>,
+    row_limit: usize,
+    rows: usize,
+    messages: usize,
+}
+
+enum Batch {
+    Rows(Vec<Row>),
+    Documents(Vec<Document>),
+}
+
+impl QueryOutput {
+    pub(crate) fn new(sink: EventSink, row_limit: usize) -> Self {
+        Self {
+            sink,
+            batch: Batch::Rows(Vec::new()),
+            batch_due: None,
+            row_limit,
+            rows: 0,
+            messages: 0,
+        }
+    }
+
+    pub async fn start_table(&mut self, columns: Vec<Column>) -> Result<(), Interrupted> {
+        self.flush().await?;
+        self.batch = Batch::Rows(Vec::new());
+        self.sink.query(QueryEvent::TableStarted(columns)).await
+    }
+
+    pub async fn start_documents(&mut self) -> Result<(), Interrupted> {
+        self.flush().await?;
+        self.batch = Batch::Documents(Vec::new());
+        self.sink.query(QueryEvent::DocumentsStarted).await
+    }
+
+    /// Adds a row to the table started last. Past the limit it is dropped.
+    pub async fn row(&mut self, row: Row) -> Result<(), Interrupted> {
+        if !self.admit().await? {
+            return Ok(());
+        }
+        match &mut self.batch {
+            Batch::Rows(rows) => rows.push(row),
+            Batch::Documents(_) => self.batch = Batch::Rows(vec![row]),
+        }
+        self.added().await
+    }
+
+    /// Adds a document to the list started last. Past the limit it is dropped.
+    pub async fn document(&mut self, document: Document) -> Result<(), Interrupted> {
+        if !self.admit().await? {
+            return Ok(());
+        }
+        match &mut self.batch {
+            Batch::Documents(documents) => documents.push(document),
+            Batch::Rows(_) => self.batch = Batch::Documents(vec![document]),
+        }
+        self.added().await
+    }
+
+    pub async fn message(&mut self, message: ServerMessage) -> Result<(), Interrupted> {
+        self.messages += 1;
+        if self.messages > MESSAGE_LIMIT + 1 {
+            return Ok(());
+        }
+        self.flush().await?;
+        self.sink
+            .query(if self.messages > MESSAGE_LIMIT {
+                QueryEvent::MessageLimitReached
+            } else {
+                QueryEvent::Message(message)
+            })
+            .await
+    }
+
+    /// Whether further rows are dropped. A driver whose queries only read, and
+    /// have one result, should stop the query then.
+    pub fn row_limit_reached(&self) -> bool {
+        self.rows > self.row_limit
+    }
+
+    /// Waits until the current batch should be sent even though it is not full,
+    /// so a slow query shows its first rows early. Drivers wait for this
+    /// together with the next row and then call [`flush`](Self::flush). Without
+    /// a batch it never completes. Dropping the future loses nothing.
+    pub async fn batch_due(&self) {
+        match self.batch_due {
+            Some(due) => sleep_until(due).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Sends the current batch. Must run to its end: dropping the future can
+    /// lose the batch.
+    pub async fn flush(&mut self) -> Result<(), Interrupted> {
+        self.batch_due = None;
+        let event = match &mut self.batch {
+            Batch::Rows(rows) if !rows.is_empty() => QueryEvent::Rows(mem::take(rows)),
+            Batch::Documents(documents) if !documents.is_empty() => {
+                QueryEvent::Documents(mem::take(documents))
+            }
+            _ => return Ok(()),
+        };
+        self.sink.query(event).await
+    }
+
+    /// Counts a row and reports the limit when the first one is over it.
+    async fn admit(&mut self) -> Result<bool, Interrupted> {
+        if self.row_limit_reached() {
+            return Ok(false);
+        }
+        self.rows += 1;
+        if !self.row_limit_reached() {
+            return Ok(true);
+        }
+        self.flush().await?;
+        self.sink
+            .query(QueryEvent::RowLimitReached(self.row_limit))
+            .await?;
+        Ok(false)
+    }
+
+    async fn added(&mut self) -> Result<(), Interrupted> {
+        let length = match &self.batch {
+            Batch::Rows(rows) => rows.len(),
+            Batch::Documents(documents) => documents.len(),
+        };
+        if length >= BATCH_SIZE {
+            return self.flush().await;
+        }
+        self.batch_due
+            .get_or_insert_with(|| Instant::now() + BATCH_DELAY);
+        Ok(())
+    }
+}
