@@ -9,7 +9,7 @@
 | `timora-app` | Windows, views and commands | Queries built for a specific database |
 
 Dependencies point towards `timora-core`. Inside the app, code is grouped by
-feature (`explorer`, `query`), not by kind (`views`, `models`). `workspace`
+feature (`connections`, `explorer`, `query`), not by kind (`views`, `models`). `workspace`
 arranges the features and holds no feature logic. A feature becomes its own
 crate when it has enough code to benefit, not before.
 
@@ -30,7 +30,8 @@ This is the reason Timora exists. The code is in `timora-core/src/bridge.rs`.
 ### Using a session
 
 `DriverRuntime::open` returns a `Session` to send requests, the `Events` to read
-and a `RequestHandle` for the connection attempt. The app does not use them yet.
+and a `RequestHandle` for the connection attempt. The connection form shows how
+to use them: `start_test` in `timora-app/src/connections/form.rs`.
 
 - A session is one connection and runs one request at a time. The explorer and
   each query tab need their own.
@@ -62,6 +63,24 @@ Server driver reads on and drops the rows. Stopping the query instead would
 skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
 it ends or the user cancels it. A MongoDB driver can close its cursor.
+
+## Saved connections
+
+`Connections` in `timora-app/src/connections.rs` owns the list. `main` gives it
+the file, the keychain, the runtime and the driver, and tests replace them.
+
+- Everything that is not secret is in `connections.json` in the user's
+  configuration folder. Passwords are only in the system keychain, stored under
+  the identity of the connection. See
+  [decision 6](decisions/0006-saved-connections.md).
+- Reading and writing the file never happens on the UI thread. Every change
+  reads the file again first, so two windows do not undo each other.
+- A damaged file is renamed and the user is told where it is. A file that cannot
+  be read, or that a newer Timora wrote, is left alone and changes are refused.
+- Saving stores the password first, deleting removes it first. If the keychain
+  refuses, the list does not change and the user sees why.
+- `Passwords` can only save and delete. Add reading when a saved connection is
+  opened.
 
 ## Row counts
 

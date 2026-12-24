@@ -1,18 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod connections;
 mod explorer;
 mod query;
 mod workspace;
 
+use std::{rc::Rc, sync::Arc};
+
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, component::TitleBar, px, size};
 
-use crate::workspace::Workspace;
+use timora_core::DriverRuntime;
+use timora_drivers::SqlServer;
 
-fn main() {
+use crate::{
+    connections::{ConnectionFile, Connections, Keychain},
+    workspace::Workspace,
+};
+
+fn main() -> std::io::Result<()> {
+    let runtime = DriverRuntime::new()?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             commands::init(cx);
 
@@ -24,14 +34,24 @@ fn main() {
             .detach();
             cx.activate(true);
 
+            let connections = cx.new(|cx| {
+                Connections::new(
+                    ConnectionFile::in_config_folder(),
+                    Rc::new(Keychain),
+                    runtime,
+                    Arc::new(SqlServer),
+                    cx,
+                )
+            });
             let options = WindowOptions {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Timora");
-                cx.new(|cx| Workspace::new(window, cx))
+                cx.new(|cx| Workspace::new(connections, window, cx))
             })
             .detach_and_log_err(cx);
         });
+    Ok(())
 }

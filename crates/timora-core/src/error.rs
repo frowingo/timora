@@ -5,6 +5,9 @@ use std::fmt;
 pub enum ErrorKind {
     /// The server could not be reached, or refused the connection.
     Connect,
+    /// The server's certificate could not be verified, and the connection does
+    /// not accept that.
+    Certificate,
     /// The server rejected the user name or password.
     Authentication,
     /// An open connection ended. The session is over; open a new one.

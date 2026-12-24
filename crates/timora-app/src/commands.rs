@@ -2,7 +2,10 @@
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::query::{CloseQuery, NewQuery};
+use crate::{
+    connections::AddConnection,
+    query::{CloseQuery, NewQuery},
+};
 
 actions!(timora, [Quit]);
 
@@ -36,6 +39,8 @@ pub fn init(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Query", NewQuery),
             MenuItem::action("Close Query", CloseQuery),
+            MenuItem::separator(),
+            MenuItem::action("Add Connection…", AddConnection),
         ]),
     ]);
 }
@@ -46,7 +51,7 @@ mod tests {
         AppContext as _, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
     };
 
-    use crate::workspace::Workspace;
+    use crate::{connections::tests::Setup, workspace::Workspace};
 
     #[gpui_kit::test]
     fn shortcuts_open_and_close_queries(cx: &mut TestAppContext) {
@@ -54,8 +59,9 @@ mod tests {
             gpui_kit::init(cx);
             super::init(cx);
         });
+        let connections = Setup::new().connections(cx);
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(window, cx));
+            let workspace = cx.new(|cx| Workspace::new(connections, window, cx));
             Root::new(workspace, window, cx)
         });
         cx.update_window(window.into(), |_, window, cx| {
