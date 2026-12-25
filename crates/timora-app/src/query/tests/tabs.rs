@@ -484,7 +484,9 @@ fn a_new_tab_finds_out_what_it_is(cx: &mut TestAppContext) {
     assert_eq!(kind(&ui, cx), "SQL");
 }
 
-/// The entries of the menu of the editor.
+/// The entries of the menu of the editor. macOS shows a menu of the system, which
+/// is not part of the window, so nothing is found there.
+#[cfg(not(target_os = "macos"))]
 fn menu_of_editor(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     ui.with(cx, |window, cx| {
         let editor = window.find_all_by_role(Role::MultilineTextInput);
@@ -499,19 +501,27 @@ fn menu_of_editor(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
-fn json_is_beautified_from_the_menu(cx: &mut TestAppContext) {
+fn the_menu_of_the_editor_beautifies_json(cx: &mut TestAppContext) {
     let (_setup, ui, _) = setup(cx);
     let beautify = "Beautify JSON".to_owned();
     write(&ui, "SELECT 1", cx);
     assert!(!menu_of_editor(&ui, cx).contains(&beautify));
     ui.escape(cx);
+    write(&ui, "[1]", cx);
+    assert!(menu_of_editor(&ui, cx).contains(&beautify));
+    choose_item(&ui, &beautify, cx);
+    cx.run_until_parked();
+    assert_eq!(text(&ui, cx), "[\n  1\n]");
+}
 
+#[gpui_kit::test]
+fn beautifying_json_keeps_its_data_and_can_be_undone(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
     let pasted = "{\"b\":12345678901234567890,\"b\":\"ş\"}";
     write(&ui, pasted, cx);
-    ui.wait(cx);
-    assert!(menu_of_editor(&ui, cx).contains(&beautify));
-    choose_item(&ui, "Beautify JSON", cx);
+    ui.command(BeautifyJson, cx);
     cx.run_until_parked();
     let formatted = "{\n  \"b\": 12345678901234567890,\n  \"b\": \"ş\"\n}";
     assert_eq!(text(&ui, cx), formatted);

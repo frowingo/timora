@@ -625,3 +625,19 @@ async fn ask_for_file(
         Err(_) => Ok(None),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decides whether the menu of the editor offers to format.
+    #[test]
+    fn knows_what_can_be_formatted() {
+        let looks = |text: &str| looks_like_json(&Rope::from(text));
+        assert!(looks(" {\"a\": 1}\n") && looks("[]"));
+        assert!(!looks("") && !looks("SELECT 1") && !looks("[Order Details]"));
+        assert!(!looks("12"), "nothing to format");
+        // Checking it would keep the menu waiting.
+        assert!(looks(&"[".repeat(CHECKED_AT_ONCE + 1)));
+    }
+}
