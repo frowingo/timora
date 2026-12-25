@@ -19,8 +19,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Connection, ConnectionOptions, Driver, DriverError, ErrorKind, Interrupted, QueryEvent,
-    QueryOutput, QueryRequest, Reach, Table, TableRowCount,
+    Connection, ConnectionOptions, DbObject, Driver, DriverError, EditableRows, ErrorKind, Folder,
+    Interrupted, QueryEvent, QueryOutput, QueryRequest, Reach, RowChanges, RowsRequest, Saved,
+    Table, TableDesign, TableRowCount,
 };
 
 /// Events waiting for the interface, per session. With batches of rows this
@@ -96,6 +97,27 @@ impl Session {
 
     pub fn list_tables(&self, database: impl Into<String>) -> RequestHandle {
         self.send(Command::Tables(database.into()))
+    }
+
+    pub fn list_objects(
+        &self,
+        database: impl Into<String>,
+        owner: Option<Table>,
+        folder: Folder,
+    ) -> RequestHandle {
+        self.send(Command::Objects(database.into(), owner, folder))
+    }
+
+    pub fn describe_table(&self, database: impl Into<String>, table: Table) -> RequestHandle {
+        self.send(Command::Design(database.into(), table))
+    }
+
+    pub fn read_rows(&self, request: RowsRequest) -> RequestHandle {
+        self.send(Command::ReadRows(request))
+    }
+
+    pub fn save_rows(&self, changes: RowChanges) -> RequestHandle {
+        self.send(Command::SaveRows(changes))
     }
 
     pub fn estimate_row_counts(&self, database: impl Into<String>) -> RequestHandle {
@@ -217,11 +239,15 @@ pub enum EventKind {
 }
 
 /// The result of a request that succeeded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Connected(Reach),
     Databases(Vec<String>),
     Tables(Vec<Table>),
+    Objects(Vec<DbObject>),
+    Design(TableDesign),
+    Rows(EditableRows),
+    Saved(Saved),
     RowCounts(Vec<TableRowCount>),
     DatabaseUsed,
     /// The query has ended; its output came before in [`EventKind::Query`].
@@ -248,6 +274,10 @@ struct Job {
 enum Command {
     Databases,
     Tables(String),
+    Objects(String, Option<Table>, Folder),
+    Design(String, Table),
+    ReadRows(RowsRequest),
+    SaveRows(RowChanges),
     RowCounts(String),
     UseDatabase(String),
     Query(QueryRequest),
@@ -396,6 +426,21 @@ async fn run_command(
             .list_tables(&database, cancel)
             .await
             .map(Answer::Tables),
+        Command::Objects(database, owner, folder) => connection
+            .list_objects(&database, owner.as_ref(), folder, cancel)
+            .await
+            .map(Answer::Objects),
+        Command::Design(database, table) => connection
+            .describe_table(&database, &table, cancel)
+            .await
+            .map(Answer::Design),
+        Command::ReadRows(request) => connection
+            .read_rows(&request, cancel)
+            .await
+            .map(Answer::Rows),
+        Command::SaveRows(changes) => {
+            Ok(Answer::Saved(connection.save_rows(&changes, cancel).await))
+        }
         Command::RowCounts(database) => connection
             .estimate_row_counts(&database, cancel)
             .await

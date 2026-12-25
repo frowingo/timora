@@ -55,8 +55,31 @@ pub(super) fn row_counts(path: &str) -> String {
     )
 }
 
-fn identifier(name: &str) -> String {
+pub(super) fn identifier(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
+}
+
+/// Unicode text in a statement.
+pub(super) fn literal(text: &str) -> String {
+    // A backslash at the end of a line would join it with the next one. Two parts
+    // together are cut after 4,000 characters unless one is of the type without a limit.
+    let parts = |line_end: &str| text.contains(&format!("\\{line_end}"));
+    let quoted = text.replace('\'', "''");
+    if !parts("\n") && !parts("\r") {
+        return format!("N'{quoted}'");
+    }
+    let quoted = quoted
+        .replace("\\\r", "\\' + N'\r")
+        .replace("\\\n", "\\' + N'\n");
+    format!("(CAST(N'' AS nvarchar(max)) + N'{quoted}')")
+}
+
+pub(super) fn select_top(table: &Table) -> String {
+    let name = identifier(&table.name);
+    match &table.schema {
+        Some(schema) => format!("SELECT TOP (100) *\nFROM {}.{name}", identifier(schema)),
+        None => format!("SELECT TOP (100) *\nFROM {name}"),
+    }
 }
 
 pub(super) fn name(row: Row) -> Result<String, DriverError> {
@@ -86,7 +109,7 @@ pub(super) fn row_count(mut row: Row) -> Result<TableRowCount, DriverError> {
     })
 }
 
-fn unexpected() -> DriverError {
+pub(super) fn unexpected() -> DriverError {
     DriverError::new(
         ErrorKind::Internal,
         "SQL Server described its objects in an unexpected form.",

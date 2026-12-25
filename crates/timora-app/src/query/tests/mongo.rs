@@ -85,7 +85,7 @@ fn shows_what_mongodb_contains(cx: &mut TestAppContext) {
     };
     ui.click_row("server", cx);
     ui.wait_until("the databases", cx, shows("shop"));
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_until("the counts", cx, shows("customers, ~2 documents"));
     ui.wait_until("the other", cx, shows("order lines, ~2,500 documents"));
 

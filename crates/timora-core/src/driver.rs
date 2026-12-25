@@ -2,8 +2,9 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ConnectionOptions, ConnectionString, DatabaseKind, DriverError, Highlighter, MongoDbSettings,
-    QueryOutput, RowCount,
+    ConnectionOptions, ConnectionString, DatabaseKind, DbObject, DriverError, EditableRows, Folder,
+    FolderParent, Highlighter, MongoDbSettings, QueryOutput, RowChanges, RowCount, RowsRequest,
+    Saved, TableDesign,
 };
 
 /// The row limit of a query unless the user chooses another.
@@ -50,6 +51,12 @@ pub trait Driver: Send + Sync {
     /// interface should not offer that.
     fn browse(&self, _table: &Table) -> Option<String> {
         None
+    }
+
+    /// The folders at a place. None in a folder that lists objects, and none below
+    /// an object that has nothing to expand.
+    fn folders(&self, _parent: FolderParent) -> &'static [Folder] {
+        &[]
     }
 
     /// Opens a connection. Dropping the future abandons the attempt.
@@ -101,13 +108,53 @@ pub trait Connection: Send {
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError>;
 
-    /// All tables or collections of a database, without row counts, so that a
-    /// slow count never delays the list.
+    /// All tables or collections of a database, without views and row counts, so that
+    /// a slow count never delays the list.
     async fn list_tables(
         &mut self,
         database: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError>;
+
+    /// The objects of a folder that has no folders and no tables. With an `owner` it is
+    /// the folder below this object.
+    async fn list_objects(
+        &mut self,
+        _database: &str,
+        _owner: Option<&Table>,
+        _folder: Folder,
+        _cancel: &CancellationToken,
+    ) -> Result<Vec<DbObject>, DriverError> {
+        Err(DriverError::unsupported("listing these objects"))
+    }
+
+    /// The columns of a table or view.
+    async fn describe_table(
+        &mut self,
+        _database: &str,
+        _table: &Table,
+        _cancel: &CancellationToken,
+    ) -> Result<TableDesign, DriverError> {
+        Err(DriverError::unsupported("showing the design of a table"))
+    }
+
+    /// Some rows of a table, ready to be edited.
+    async fn read_rows(
+        &mut self,
+        _request: &RowsRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<EditableRows, DriverError> {
+        Err(DriverError::unsupported("editing rows"))
+    }
+
+    /// Writes changes, all or none where the database can do that. Each one must
+    /// change exactly one row, and only if it still is as it was read.
+    async fn save_rows(&mut self, _changes: &RowChanges, _cancel: &CancellationToken) -> Saved {
+        Saved {
+            count: 0,
+            error: Some(DriverError::unsupported("editing rows")),
+        }
+    }
 
     /// The server's own estimates. A table without one is left out. Only for
     /// databases with [`Capabilities::estimated_row_counts`].

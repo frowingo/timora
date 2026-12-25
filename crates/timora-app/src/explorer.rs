@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, actions,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    actions,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
@@ -20,15 +20,16 @@ use gpui_kit::{
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         notification::Notification,
         spinner::Spinner,
+        tooltip::Tooltip,
         tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems,
+    px, relative, rems,
 };
 
-use timora_core::{DatabaseKind, Table};
+use timora_core::{DatabaseKind, Folder, FolderParent, Table};
 
 use crate::{
     connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form},
@@ -55,11 +56,22 @@ pub struct Explorer {
     _subscriptions: [Subscription; 2],
 }
 
-/// The user wants to see what is in a table.
+/// The user wants to look into a table.
 pub struct Browse {
     pub connection: SavedConnection,
     pub database: String,
-    pub query: String,
+    pub table: Table,
+    /// The name to show.
+    pub name: SharedString,
+    pub show: Show,
+}
+
+pub enum Show {
+    /// What this query returns.
+    Rows(String),
+    Design,
+    /// Rows that can be changed.
+    Editor,
 }
 
 /// A table of an open connection.
@@ -67,17 +79,19 @@ pub struct Browse {
 pub struct FoundTable {
     /// The name to show.
     pub name: SharedString,
-    pub kind: DatabaseKind,
+    pub folder: Folder,
     connection: ConnectionId,
     connection_name: SharedString,
-    database: String,
+    /// The folder that lists it.
+    place: Place,
     table: Table,
 }
 
 impl FoundTable {
     /// Where it is, for example `shop, Local server`.
     pub fn place(&self) -> SharedString {
-        format!("{}, {}", self.database, self.connection_name).into()
+        let database = self.place.database().unwrap_or_default();
+        format!("{database}, {}", self.connection_name).into()
     }
 }
 
@@ -91,19 +105,40 @@ struct OpenConnection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     connection: ConnectionId,
-    /// The place itself, or the one that contains the table or the note.
+    /// The place itself, or the one that contains the object or the note.
     place: Place,
     kind: RowKind,
     /// What the row shows. The label of its tree item is what a screen reader
     /// says, which can be more.
     text: SharedString,
+    /// What it shows after its name. Can be empty.
+    detail: SharedString,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Row {
+    /// What the row shows when it is expanded.
+    fn target(&self) -> Place {
+        match &self.kind {
+            RowKind::Object(object) => self.place.clone().object(object.clone()),
+            _ => self.place.clone(),
+        }
+    }
+
+    /// The table or view of the row, with the folder that lists it.
+    fn table(&self) -> Option<(Folder, &Table)> {
+        match (&self.kind, &self.place) {
+            (RowKind::Object(object), Place::Folder(_, folder)) if folder.has_rows() => {
+                Some((*folder, object))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum RowKind {
     Place,
-    /// The position in the list of tables.
-    Table(usize),
+    Object(Table),
     Loading,
     Empty,
     Failed,
@@ -115,13 +150,14 @@ fn place_id(connection: ConnectionId, place: &Place) -> SharedString {
     match place {
         Place::Server => format!("{connection}"),
         Place::Database(database) => format!("{connection}/{database:?}"),
+        Place::Folder(parent, folder) => {
+            format!("{}/{folder:?}", place_id(connection, parent))
+        }
+        Place::Object(parent, Table { schema, name }) => {
+            format!("{}/{schema:?}/{name:?}", place_id(connection, parent))
+        }
     }
     .into()
-}
-
-fn table_id(place: &SharedString, table: &Table) -> SharedString {
-    let Table { schema, name } = table;
-    format!("{place}/{schema:?}/{name:?}").into()
 }
 
 impl Explorer {
@@ -176,20 +212,26 @@ impl Explorer {
             .map(|connection| connection.kind)
     }
 
-    /// The query that shows what is in the table of a row, and where to run it.
-    fn browse(&self, row: &Row, cx: &App) -> Option<Browse> {
-        let RowKind::Table(index) = row.kind else {
-            return None;
-        };
-        let connection = self.saved(row.connection, cx)?;
-        let catalog = self.catalog(row.connection)?.read(cx);
-        let table = &catalog.table(&row.place, index)?.table;
-        let query = self.connections.read(cx).browse(connection.kind, table)?;
-        Some(Browse {
-            connection,
-            database: row.place.database()?.to_owned(),
-            query,
-        })
+    /// The query that shows what is in the table of a row.
+    fn query(&self, row: &Row, cx: &App) -> Option<String> {
+        let (_, table) = row.table()?;
+        let kind = self.kind(row.connection, cx)?;
+        self.connections.read(cx).browse(kind, table)
+    }
+
+    fn browse(&self, row: &Row, show: Show, cx: &mut Context<Self>) {
+        if let Some((_, table)) = row.table()
+            && let Some(connection) = self.saved(row.connection, cx)
+            && let Some(database) = row.place.database()
+        {
+            cx.emit(Browse {
+                connection,
+                database: database.to_owned(),
+                table: table.clone(),
+                name: row.text.clone(),
+                show,
+            });
+        }
     }
 
     fn saved(&self, id: ConnectionId, cx: &App) -> Option<SavedConnection> {
@@ -240,18 +282,26 @@ impl Explorer {
                 self.connect(row.connection, cx);
             }
             (Some(catalog), true) => {
-                catalog.update(cx, |catalog, cx| catalog.expand(&row.place, cx));
+                catalog.update(cx, |catalog, cx| catalog.expand(&row.target(), cx));
             }
             (Some(catalog), false) => {
-                catalog.update(cx, |catalog, cx| catalog.collapse(&row.place, cx));
+                catalog.update(cx, |catalog, cx| catalog.collapse(&row.target(), cx));
             }
             (None, _) => self.connect(row.connection, cx),
         }
     }
 
     fn open_table(&mut self, row: &Row, cx: &mut Context<Self>) {
-        if let Some(browse) = self.browse(row, cx) {
-            cx.emit(browse);
+        if let Some(query) = self.query(row, cx) {
+            self.browse(row, Show::Rows(query), cx);
+        }
+    }
+
+    /// Opens a collection, because there is little else to do with one. On a table
+    /// a query that nobody asked for could be a surprise.
+    fn open_collection(&mut self, row: &Row, cx: &mut Context<Self>) {
+        if self.kind(row.connection, cx) == Some(DatabaseKind::MongoDb) {
+            self.open_table(row, cx);
         }
     }
 
@@ -264,13 +314,21 @@ impl Explorer {
             .filter(|catalog| catalog.is_connected())
             .flat_map(|catalog| {
                 let connection = catalog.connection();
-                catalog.tables().map(|(database, counted)| FoundTable {
-                    name: counted.label.clone(),
-                    kind: connection.kind,
-                    connection: connection.id,
-                    connection_name: SharedString::from(&connection.name),
-                    database: database.to_owned(),
-                    table: counted.table.clone(),
+                let connections = self.connections.read(cx);
+                let folders = connections.folders(connection.kind, FolderParent::Database);
+                let tables = catalog.tables(folders).into_iter();
+                tables.filter_map(|(place, item)| {
+                    let Place::Folder(_, folder) = place else {
+                        return None;
+                    };
+                    Some(FoundTable {
+                        name: item.label.clone(),
+                        folder,
+                        connection: connection.id,
+                        connection_name: SharedString::from(&connection.name),
+                        place,
+                        table: item.object.clone(),
+                    })
                 })
             })
             .collect()
@@ -281,13 +339,17 @@ impl Explorer {
         let Some(catalog) = self.catalog(found.connection).cloned() else {
             return;
         };
-        let place = Place::Database(found.database.clone());
         catalog.update(cx, |catalog, cx| {
-            catalog.expand(&Place::Server, cx);
-            catalog.expand(&place, cx);
+            let path: Vec<_> = found.place.path().collect();
+            for place in path.iter().rev() {
+                catalog.expand(place, cx);
+            }
         });
         self.update_tree(cx);
-        let id = table_id(&place_id(found.connection, &place), &found.table);
+        let id = place_id(
+            found.connection,
+            &found.place.clone().object(found.table.clone()),
+        );
         self.tree.update(cx, |tree, cx| {
             if let Some(index) = tree.index_of(&id) {
                 tree.set_selected_index(Some(index), cx);
@@ -295,7 +357,7 @@ impl Explorer {
             }
         });
         if let Some(row) = self.rows.get(&id).cloned() {
-            self.open_table(&row, cx);
+            self.open_collection(&row, cx);
         }
     }
 
@@ -372,8 +434,8 @@ impl Explorer {
         // If the row goes away, the nearest one above it is selected instead.
         let mut above = Vec::new();
         if let Some(row) = selected.as_ref().and_then(|id| self.rows.get(id)) {
-            above.push(place_id(row.connection, &row.place));
-            above.push(place_id(row.connection, &Place::Server));
+            let path = row.place.path();
+            above.extend(path.map(|place| place_id(row.connection, &place)));
         }
 
         self.rows.clear();
@@ -393,7 +455,7 @@ impl Explorer {
             .collect();
         let items: Vec<_> = connections
             .into_iter()
-            .map(|(id, name)| self.place_item(id, Place::Server, name, cx))
+            .map(|(id, name)| self.place_item(id, Place::Server, name, None, cx))
             .collect();
 
         self.tree.update(cx, |tree, cx| {
@@ -407,11 +469,13 @@ impl Explorer {
         cx.notify();
     }
 
+    /// The label is for a screen reader, if it says more than the text.
     fn place_item(
         &mut self,
         connection: ConnectionId,
         place: Place,
         text: SharedString,
+        label: Option<SharedString>,
         cx: &App,
     ) -> TreeItem {
         let catalog = self.catalog(connection).cloned();
@@ -422,20 +486,30 @@ impl Explorer {
             place: place.clone(),
             kind,
             text,
+            detail: SharedString::default(),
         };
 
         let connected = catalog.is_some_and(Catalog::is_connected);
         let has_documents =
             catalog.is_some_and(|catalog| catalog.connection().kind == DatabaseKind::MongoDb);
-        let (no_tables, unit) = match has_documents {
-            true => ("No collections", "documents"),
-            false => ("No tables", "rows"),
+        let unit = match has_documents {
+            true => "documents",
+            false => "rows",
         };
-        let label = match place {
-            Place::Server if connected => format!("{text}, connected").into(),
-            _ => text.clone(),
+        let nothing = match place {
+            Place::Folder(_, Folder::Tables) => "No tables",
+            Place::Folder(_, Folder::Collections) => "No collections",
+            _ => "Nothing here",
         };
-        self.rows.insert(id.clone(), row(RowKind::Place, text));
+        let label = match label {
+            Some(label) => label,
+            None if connected && place == Place::Server => format!("{text}, connected").into(),
+            None => text.clone(),
+        };
+        // The row of an object is there already, with what its list says about it.
+        if !matches!(place, Place::Object(..)) {
+            self.rows.insert(id.clone(), row(RowKind::Place, text));
+        }
         let item = TreeItem::new(id.clone(), label).folder(true);
         let Some(catalog) = catalog.filter(|catalog| catalog.is_expanded(&place)) else {
             return item;
@@ -453,27 +527,53 @@ impl Explorer {
             }
             View::Loading => item.child(note(RowKind::Loading, "Connecting").disabled(true)),
             View::Failed(problem) => item.child(note(RowKind::Failed, problem.title)),
-            View::Contents(Contents::Tables(tables)) if tables.is_empty() => {
-                item.child(note(RowKind::Empty, no_tables).disabled(true))
+            View::Contents(Contents::Objects(items)) if items.is_empty() => {
+                item.child(note(RowKind::Empty, nothing).disabled(true))
             }
             View::Contents(Contents::Databases(names)) if names.is_empty() => {
                 item.child(note(RowKind::Empty, "No databases").disabled(true))
             }
             View::Contents(Contents::Databases(names)) => item.children(names.iter().map(|name| {
                 let place = Place::Database(name.clone());
-                self.place_item(connection, place, name.into(), cx)
+                self.place_item(connection, place, name.into(), None, cx)
             })),
-            View::Contents(Contents::Tables(tables)) => {
-                item.children(tables.iter().enumerate().map(|(index, counted)| {
-                    let name = counted.label.clone();
-                    let id = table_id(&id, &counted.table);
-                    let label = match counted.rows {
-                        Some(rows) => format!("{name}, {rows} {unit}").into(),
-                        None => name.clone(),
+            View::Contents(Contents::Folders(folders)) => {
+                item.children(folders.iter().map(|folder| {
+                    let place = place.clone().folder(*folder);
+                    self.place_item(connection, place, folder.label().into(), None, cx)
+                }))
+            }
+            View::Contents(Contents::Objects(items)) => {
+                let has_folders = matches!(place, Place::Folder(_, folder) if {
+                    let parent = FolderParent::ObjectIn(folder);
+                    let kind = catalog.connection().kind;
+                    !self.connections.read(cx).folders(kind, parent).is_empty()
+                });
+                item.children(items.iter().map(|listed| {
+                    let name = listed.label.clone();
+                    let place = place.clone().object(listed.object.clone());
+                    let id = place_id(connection, &place);
+                    let (detail, label): (SharedString, SharedString) = match listed.rows {
+                        Some(rows) => {
+                            let label = format!("{name}, {rows} {unit}");
+                            (rows.to_string().into(), label.into())
+                        }
+                        None if listed.detail.is_empty() => (listed.detail.clone(), name.clone()),
+                        None => {
+                            let label = format!("{name}, {}", listed.detail);
+                            (listed.detail.clone(), label.into())
+                        }
                     };
-                    self.rows
-                        .insert(id.clone(), row(RowKind::Table(index), name));
-                    TreeItem::new(id, label)
+                    let kind = RowKind::Object(listed.object.clone());
+                    let row = Row {
+                        detail,
+                        ..row(kind, name.clone())
+                    };
+                    self.rows.insert(id.clone(), row);
+                    match has_folders {
+                        true => self.place_item(connection, place, name, Some(label), cx),
+                        false => TreeItem::new(id, label),
+                    }
                 }))
             }
         }
@@ -627,14 +727,15 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
     // Every row has room for an arrow and an icon, so that all names below the
     // same place line up.
     let slot = || h_flex().size_4().flex_shrink_0().justify_center();
+    let arrow = match entry.is_expanded() {
+        true => IconName::ChevronDown,
+        false => IconName::ChevronRight,
+    };
+    let arrow = Icon::new(arrow).xsmall().text_color(muted);
 
-    match row.kind {
+    match &row.kind {
         RowKind::Place => {
             let is_connection = row.place == Place::Server;
-            let arrow = match entry.is_expanded() {
-                true => IconName::ChevronDown,
-                false => IconName::ChevronRight,
-            };
             let busy = entry.is_expanded()
                 && catalog.is_some_and(|catalog| {
                     catalog.is_listing(&row.place)
@@ -646,41 +747,43 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                 false => catalog.problem(&Place::Server).map(|_| cx.theme().danger),
             });
             item.child(
-                line.child(slot().child(Icon::new(arrow).xsmall().text_color(muted)))
-                    .child(
-                        slot().child(match is_connection {
-                            true => {
-                                let kind = this.kind(row.connection, cx);
-                                let icon = kind.map_or_else(icons::database, icons::connection);
-                                let connected = catalog.is_some_and(Catalog::is_connected);
-                                let icon = icon.size_4().text_color(match connected {
-                                    true => cx.theme().sidebar_foreground,
-                                    false => muted,
-                                });
-                                // Not connected is normal and has no dot.
-                                let dot = state.map(|color| {
-                                    div()
-                                        .absolute()
-                                        .right(px(-3.))
-                                        .bottom(px(-2.))
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(cx.theme().sidebar)
-                                        .bg(color)
-                                });
+                line.child(slot().child(arrow))
+                    .child(slot().child(match is_connection {
+                        true => {
+                            let kind = this.kind(row.connection, cx);
+                            let icon = kind.map_or_else(icons::database, icons::connection);
+                            let connected = catalog.is_some_and(Catalog::is_connected);
+                            let icon = icon.size_4().text_color(match connected {
+                                true => cx.theme().sidebar_foreground,
+                                false => muted,
+                            });
+                            // Not connected is normal and has no dot.
+                            let dot = state.map(|color| {
                                 div()
-                                    .relative()
-                                    .child(icon)
-                                    .children(dot)
-                                    .into_any_element()
-                            }
-                            false => icons::database()
-                                .small()
-                                .text_color(muted)
-                                .into_any_element(),
-                        }),
-                    )
+                                    .absolute()
+                                    .right(px(-3.))
+                                    .bottom(px(-2.))
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(cx.theme().sidebar)
+                                    .bg(color)
+                            });
+                            div()
+                                .relative()
+                                .child(icon)
+                                .children(dot)
+                                .into_any_element()
+                        }
+                        false => {
+                            let icon = match (&row.place, entry.is_expanded()) {
+                                (Place::Database(_), _) => icons::database(),
+                                (_, true) => Icon::new(IconName::FolderOpen),
+                                (_, false) => Icon::new(IconName::FolderClosed),
+                            };
+                            icon.small().text_color(muted).into_any_element()
+                        }
+                    }))
                     .child(name)
                     .when(busy, |line| line.child(Spinner::new().xsmall()))
                     .when(incomplete, |line| {
@@ -691,37 +794,53 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                         )
                     })
                     .when(is_connection, |line| {
-                        line.child(connection_menu(explorer.downgrade(), row))
+                        line.child(row_menu(
+                            format!("connection-menu-{}", row.connection).into(),
+                            explorer,
+                            row,
+                        ))
                     }),
             )
         }
-        RowKind::Table(index) => {
-            let rows = catalog
-                .and_then(|catalog| catalog.table(&row.place, index))
-                .and_then(|counted| counted.rows);
-            let kind = catalog.map(|catalog| catalog.connection().kind);
-            let icon = icons::table(kind.unwrap_or(DatabaseKind::SqlServer));
+        RowKind::Object(_) => {
+            let icon = match &row.place {
+                Place::Folder(_, folder) => icons::object(*folder),
+                _ => icons::database(),
+            };
+            let menu = row
+                .table()
+                .map(|_| row_menu(format!("menu-{id}").into(), explorer, row));
+            // A sidebar is often too narrow for both.
+            let whole = SharedString::from(format!("{}\n{}", row.text, row.detail));
             let opened = (explorer.downgrade(), row.clone());
             item.on_click(move |event, _, cx| {
                 if event.click_count() == 2 {
                     let (explorer, row) = &opened;
                     // Fails only when the window is closing.
-                    let _ = explorer.update(cx, |explorer, cx| explorer.open_table(row, cx));
+                    let _ = explorer.update(cx, |explorer, cx| explorer.open_collection(row, cx));
                 }
             })
             .child(
-                line.child(slot())
+                line.id("object")
+                    .when(!row.detail.is_empty(), |line| {
+                        line.tooltip(move |window, cx| {
+                            Tooltip::new(whole.clone()).build(window, cx)
+                        })
+                    })
+                    .child(slot().when(entry.is_folder(), |slot| slot.child(arrow)))
                     .child(slot().child(icon.small().text_color(muted)))
                     .child(name)
-                    .when_some(rows, |line, rows| {
+                    .when(!row.detail.is_empty(), |line| {
                         line.child(
                             div()
-                                .flex_shrink_0()
+                                .max_w(relative(0.6))
+                                .truncate()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(rows.to_string()),
+                                .child(row.detail.clone()),
                         )
-                    }),
+                    })
+                    .children(menu),
             )
         }
         RowKind::Loading => item.child(
@@ -791,12 +910,12 @@ fn row_button(
 }
 
 /// The same commands as the context menu, where they can be seen.
-fn connection_menu(explorer: WeakEntity<Explorer>, row: &Row) -> impl IntoElement {
-    let id = format!("connection-menu-{}", row.connection);
+fn row_menu(id: SharedString, explorer: &Entity<Explorer>, row: &Row) -> impl IntoElement + use<> {
+    let explorer = explorer.downgrade();
     let label = format!("Commands for {}", row.text);
     let row = row.clone();
     div()
-        // Opening the menu must not connect.
+        // Opening the menu must not connect or expand the row.
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation()
         })
@@ -834,8 +953,20 @@ fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App)
     };
     let loading = catalog.is_loading(&row.place);
     let closed = !catalog.is_connected() && !loading;
-    menu.when(this.browse(row, cx).is_some(), |menu| {
-        menu.item(command("Open", |this, row, cx| this.open_table(row, cx)))
+    menu.when_some(row.table(), |menu, (folder, _)| {
+        let rows = match folder {
+            _ if catalog.connection().kind == DatabaseKind::MongoDb => "Show Documents",
+            _ => "Select Top 100",
+        };
+        menu.item(command(rows, |this, row, cx| this.open_table(row, cx)))
+            .item(command("Design", |this, row, cx| {
+                this.browse(row, Show::Design, cx)
+            }))
+            .when(folder.has_tables(), |menu| {
+                menu.item(command("Edit Data", |this, row, cx| {
+                    this.browse(row, Show::Editor, cx)
+                }))
+            })
             .separator()
     })
     .when(loading, |menu| {

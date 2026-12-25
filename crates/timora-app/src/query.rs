@@ -43,7 +43,7 @@ use gpui_kit::{
 
 use crate::{
     connections::{Connections, SavedConnection},
-    explorer::Browse,
+    explorer::{Browse, Show},
     history::PastQuery,
 };
 
@@ -362,7 +362,10 @@ impl QueryPane {
             connection: browse.connection.clone(),
             database: Some(browse.database.clone().into()),
         };
-        let query = browse.query.clone();
+        let Show::Rows(query) = &browse.show else {
+            return;
+        };
+        let query = query.clone();
         tab.update(cx, |tab, cx| {
             tab.start(target, query, window, cx);
             tab.focus(window, cx);

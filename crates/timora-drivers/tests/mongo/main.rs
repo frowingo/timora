@@ -7,6 +7,7 @@
 mod cancel;
 mod connect;
 mod container;
+mod edit;
 
 use std::{sync::Arc, time::Duration};
 
@@ -173,7 +174,7 @@ async fn lists_databases_collections_and_counts() {
     assert!(databases[last..].iter().all(|name| name != "catalog"));
 
     let request = database.session.list_tables("catalog");
-    let names = ["a.b", "Notes", "orders", "view"].map(collection);
+    let names = ["a.b", "Notes", "orders"].map(collection);
     assert_eq!(
         database.finish(&request).await.result,
         Ok(Answer::Tables(names.to_vec()))

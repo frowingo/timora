@@ -1,8 +1,9 @@
-//! MongoDB, through its official driver. It only reads. See
+//! MongoDB, through its official driver. Queries only read. See
 //! `docs/decisions/0013-mongodb.md`.
 
 mod address;
 mod connect;
+mod edit;
 mod highlight;
 mod scanner;
 mod shell;
@@ -14,15 +15,16 @@ use async_trait::async_trait;
 use bson::{Bson, Document as BsonDocument, RawBson, RawDocumentBuf, doc};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use mongodb::{
-    Client, ClientSession, Collection, SessionCursor,
+    Client, ClientSession, Collection, IndexModel, SessionCursor,
     action::Action as _,
-    error::{Error, ErrorKind as Reason},
+    error::{Error, ErrorKind as Reason, WriteFailure},
     options::{Collation, CollationStrength, Hint},
 };
 use timora_core::{
-    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
-    DriverError, ErrorKind, Highlighter, MongoDbSettings, QueryLanguage, QueryOutput, RowCount,
-    Table, TableRowCount, Value,
+    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject,
+    Driver, DriverError, EditableRows, ErrorKind, FieldChange, Folder, FolderParent, Highlighter,
+    MongoDbSettings, QueryLanguage, QueryOutput, RowChange, RowChanges, RowCount, RowsRequest,
+    Saved, Table, TableDesign, TableRowCount, Value,
 };
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -83,6 +85,15 @@ impl Driver for MongoDb {
 
     fn browse(&self, table: &Table) -> Option<String> {
         Some(shell::browse(&table.name))
+    }
+
+    fn folders(&self, parent: FolderParent) -> &'static [Folder] {
+        match parent {
+            FolderParent::Database => &[Folder::Collections, Folder::Views],
+            FolderParent::ObjectIn(Folder::Collections) => &[Folder::Fields, Folder::Indexes],
+            FolderParent::ObjectIn(Folder::Views) => &[Folder::Fields],
+            _ => &[],
+        }
     }
 
     async fn connect(
@@ -160,7 +171,101 @@ impl Connection for MongoDbConnection {
     ) -> Result<Vec<Table>, DriverError> {
         let collections = self.collections(database, cancel).await?;
         let table = |(name, _)| Table { schema: None, name };
-        Ok(collections.into_iter().map(table).collect())
+        let stored = collections
+            .into_iter()
+            .filter(|(_, kind)| *kind != Stores::View);
+        Ok(stored.map(table).collect())
+    }
+
+    async fn list_objects(
+        &mut self,
+        database: &str,
+        owner: Option<&Table>,
+        folder: Folder,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<DbObject>, DriverError> {
+        let object = |name, detail| DbObject {
+            schema: None,
+            name,
+            detail,
+        };
+        match (folder, owner) {
+            (Folder::Views, None) => {
+                let found = self.collections(database, cancel).await?.into_iter();
+                let views = found.filter(|(_, kind)| *kind == Stores::View);
+                Ok(views.map(|(name, _)| object(name, String::new())).collect())
+            }
+            (Folder::Fields, Some(owner)) => {
+                let design = self.describe_table(database, owner, cancel).await?;
+                let fields = design.columns.into_iter();
+                Ok(fields
+                    .map(|field| object(field.name, field.type_name))
+                    .collect())
+            }
+            (Folder::Indexes, Some(owner)) => {
+                let collection = self.collection(database, owner)?;
+                let listing = async { collection.list_indexes().await?.try_collect().await };
+                let indexes: Vec<IndexModel> = self.request(listing, cancel).await?;
+                Ok(indexes.into_iter().map(index).collect())
+            }
+            _ => Err(DriverError::unsupported("listing these objects")),
+        }
+    }
+
+    /// What some documents look like, because a collection has no design.
+    async fn describe_table(
+        &mut self,
+        database: &str,
+        table: &Table,
+        cancel: &CancellationToken,
+    ) -> Result<TableDesign, DriverError> {
+        let collection = self.collection(database, table)?;
+        let sample = vec![doc! { "$sample": { "size": SAMPLE } }];
+        let reading = async {
+            let cursor = collection.aggregate(sample).with_type::<RawDocumentBuf>();
+            cursor.await?.try_collect::<Vec<_>>().await
+        };
+        edit::design(&self.request(reading, cancel).await?)
+    }
+
+    async fn read_rows(
+        &mut self,
+        request: &RowsRequest,
+        cancel: &CancellationToken,
+    ) -> Result<EditableRows, DriverError> {
+        let collection = self.collection(&request.database, &request.table)?;
+        let limit = i64::try_from(request.limit).unwrap_or(i64::MAX);
+        let filter = request.filter.as_ref();
+        let find = collection
+            .find(filter.map(edit::filter).unwrap_or_default())
+            .limit(limit)
+            // So that the same documents come again. With a filter it could mean sorting many.
+            .optional(
+                filter.is_none().then(|| doc! { edit::ID: 1 }),
+                |find, sort| find.sort(sort),
+            );
+        let reading = async { find.await?.try_collect::<Vec<_>>().await };
+        edit::rows(&self.request(reading, cancel).await?)
+    }
+
+    /// One after the other. Only a replica set could undo them together.
+    async fn save_rows(&mut self, changes: &RowChanges, cancel: &CancellationToken) -> Saved {
+        for (count, change) in changes.changes.iter().enumerate() {
+            let saved = match cancel.is_cancelled() {
+                true => Err(DriverError::cancelled()),
+                false => self.save_row(changes, change).await,
+            };
+            if let Err(error) = saved {
+                return Saved {
+                    count,
+                    error: Some(error),
+                };
+            }
+        }
+        Saved {
+            count: changes.changes.len(),
+            error: None,
+        }
     }
 
     async fn estimate_row_counts(
@@ -170,7 +275,9 @@ impl Connection for MongoDbConnection {
     ) -> Result<Vec<TableRowCount>, DriverError> {
         let collections = self.collections(database, cancel).await?;
         // Counting a view would run its query.
-        let stored = collections.into_iter().filter(|(_, is_stored)| *is_stored);
+        let stored = collections
+            .into_iter()
+            .filter(|(_, kind)| *kind == Stores::Documents);
         let database = self.client.database(checked(database)?);
         let counts = stream::iter(stored).map(|(name, _)| {
             let collection = database.collection::<RawDocumentBuf>(&name);
@@ -212,7 +319,74 @@ impl Connection for MongoDbConnection {
     }
 }
 
+/// What is behind the name of a collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stores {
+    Documents,
+    /// Nothing. It shows those of another one.
+    View,
+    /// Another kind, such as a time series.
+    Other,
+}
+
+/// How many documents show which fields a collection has.
+const SAMPLE: i32 = 100;
+
+/// How long writing one document may take. Nothing else ends it.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn index(index: IndexModel) -> DbObject {
+    let options = index.options.unwrap_or_default();
+    let mut detail = match options.unique {
+        Some(true) => "unique, ".to_owned(),
+        _ => String::new(),
+    };
+    detail.push_str(&index.keys.to_string());
+    if let Some(time) = options.expire_after {
+        detail.push_str(&format!(", expires after {} s", time.as_secs()));
+    }
+    DbObject {
+        schema: None,
+        name: options.name.unwrap_or_default(),
+        detail,
+    }
+}
+
 impl MongoDbConnection {
+    fn collection(
+        &self,
+        database: &str,
+        table: &Table,
+    ) -> Result<Collection<RawDocumentBuf>, DriverError> {
+        Ok(self
+            .client
+            .database(checked(database)?)
+            .collection(&table.name))
+    }
+
+    async fn save_row(
+        &mut self,
+        changes: &RowChanges,
+        change: &RowChange,
+    ) -> Result<(), DriverError> {
+        let database = self.client.database(checked(&changes.database)?);
+        let collection = database.collection::<BsonDocument>(&changes.table.name);
+        let writing = async {
+            match change {
+                RowChange::Insert { fields } => insert(&collection, fields).await,
+                RowChange::Update { key, fields } => update(&collection, key, fields).await,
+            }
+        };
+        let written = timeout(WRITE_TIMEOUT, writing).await.unwrap_or_else(|_| {
+            Err(DriverError::new(
+                ErrorKind::Server,
+                "The server did not answer, so this document may or may not be saved. Load the \
+                 documents again to see.",
+            ))
+        });
+        self.checked(written)
+    }
+
     /// Waits for a short request of our own. If it is dropped, the driver
     /// closes its connection, and the server stops with it.
     async fn request<T>(
@@ -239,13 +413,12 @@ impl MongoDbConnection {
         result
     }
 
-    /// The names of the collections, and whether each one stores documents
-    /// rather than showing those of others.
+    /// The names of the collections, and what each one is.
     async fn collections(
         &mut self,
         database: &str,
         cancel: &CancellationToken,
-    ) -> Result<Vec<(String, bool)>, DriverError> {
+    ) -> Result<Vec<(String, Stores)>, DriverError> {
         let database = self.client.database(checked(database)?);
         let listing = async {
             let command = doc! {
@@ -261,10 +434,12 @@ impl MongoDbConnection {
             .iter()
             .filter_map(|collection| {
                 let name = collection.get_str("name").ok()?;
-                let is_stored = collection
-                    .get_str("type")
-                    .is_ok_and(|kind| kind == "collection");
-                (!name.starts_with("system.")).then(|| (name.to_owned(), is_stored))
+                let kind = match collection.get_str("type") {
+                    Ok("collection") => Stores::Documents,
+                    Ok("view") => Stores::View,
+                    _ => Stores::Other,
+                };
+                (!name.starts_with("system.")).then(|| (name.to_owned(), kind))
             })
             .collect();
         collections.sort_by_cached_key(|(name, _)| name.to_lowercase());
@@ -320,6 +495,83 @@ impl MongoDbConnection {
         // query. The server stops a query whose client is gone.
         drop(query);
         Err(DriverError::cancelled())
+    }
+}
+
+async fn insert(
+    collection: &Collection<BsonDocument>,
+    fields: &[FieldChange],
+) -> Result<(), DriverError> {
+    let mut document = BsonDocument::new();
+    for field in fields {
+        let value = match &field.after {
+            Some(text) => edit::written(&field.column, text, &field.type_name)?,
+            None => Bson::Null,
+        };
+        document.insert(&field.column, value);
+    }
+    collection
+        .insert_one(document)
+        .await
+        .map_err(error_for_user)?;
+    Ok(())
+}
+
+/// Changes the fields only if they still are as they were read, and keeps the type of
+/// each value.
+async fn update(
+    collection: &Collection<BsonDocument>,
+    key: &[(String, Value)],
+    fields: &[FieldChange],
+) -> Result<(), DriverError> {
+    let changed = || {
+        DriverError::new(
+            ErrorKind::Server,
+            "Somebody else changed or deleted this document. Load the documents again to see it.",
+        )
+    };
+    let [(name, id)] = key else {
+        return Err(DriverError::unsupported(
+            "changing a document without an _id",
+        ));
+    };
+    let id = doc! { name: edit::read_back(id)? };
+    let found = collection.find_one(id.clone()).await;
+    let document = found.map_err(error_for_user)?.ok_or_else(changed)?;
+    let (mut filter, mut set) = (id, BsonDocument::new());
+    for field in fields {
+        let name = &field.column;
+        if !edit::can_be_set(name) || name == edit::ID {
+            return Err(DriverError::new(
+                ErrorKind::Server,
+                format!("The field “{name}” cannot be changed here."),
+            ));
+        }
+        let now = document.get(name);
+        if !edit::is_same(field.before.as_ref(), now) {
+            return Err(changed());
+        }
+        let type_name = match now {
+            None | Some(Bson::Null) => field.type_name.as_str(),
+            Some(now) => edit::type_of(now),
+        };
+        let value = match &field.after {
+            Some(text) => edit::written(name, text, type_name)?,
+            None => Bson::Null,
+        };
+        set.insert(name, value);
+        filter.insert(
+            name,
+            match now {
+                Some(now) => doc! { "$eq": now.clone() },
+                None => doc! { "$exists": false },
+            },
+        );
+    }
+    let updated = collection.update_one(filter, doc! { "$set": set }).await;
+    match updated.map_err(error_for_user)?.matched_count {
+        0 => Err(changed()),
+        _ => Ok(()),
     }
 }
 
@@ -551,6 +803,10 @@ async fn documents(
 /// For an error after connecting.
 fn error_for_user(error: Error) -> DriverError {
     match error.kind.as_ref() {
+        Reason::Write(WriteFailure::WriteError(error)) => DriverError {
+            code: u32::try_from(error.code).ok(),
+            ..DriverError::new(ErrorKind::Server, error.message.clone())
+        },
         Reason::Command(command) => DriverError {
             code: u32::try_from(command.code).ok(),
             ..DriverError::new(ErrorKind::Server, command.message.clone())

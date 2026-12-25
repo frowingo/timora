@@ -6,6 +6,8 @@
 
 mod cancel;
 mod container;
+mod edit;
+mod objects;
 
 use std::{sync::Arc, time::Duration};
 

@@ -73,6 +73,16 @@ pub(super) fn parse(text: &str) -> Result<Vec<Statement>, DriverError> {
     }
 }
 
+/// Reads one value, such as `{ city: "İzmir" }`.
+pub(super) fn value(text: &str) -> Result<Bson, DriverError> {
+    let mut parser = Parser::new(text)?;
+    let value = parser.value(0)?;
+    match parser.peek() {
+        None => Ok(value),
+        Some(_) => Err(parser.expected("the end")),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Token<'a> {
     piece: Piece,
@@ -802,7 +812,7 @@ fn regex(pattern: &str, flags: &str, line: u32) -> Parsed<Bson> {
 
 /// Reads `2024-03-01`, with or without a time, seconds, parts of them and a
 /// zone. Without a zone it is UTC, as `ISODate` has it.
-fn date(text: &str) -> Option<DateTime> {
+pub(super) fn date(text: &str) -> Option<DateTime> {
     let (day, time) = match text.trim().split_once(['T', ' ']) {
         Some((day, time)) => (day, time),
         None => (text.trim(), "00:00:00Z"),

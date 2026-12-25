@@ -169,14 +169,14 @@ impl Render for Search {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tables = self.shown_tables.iter().filter_map(|index| {
             let table = &self.tables.get(*index)?.value;
-            let (name, place, kind) = (table.name.clone(), table.place(), table.kind);
+            let (name, place, folder) = (table.name.clone(), table.place(), table.folder);
             let label = SharedString::from(format!("{name}, {place}"));
             Some(CommandItem::new().label(label).child(move |_, cx| {
                 let muted = cx.theme().muted_foreground;
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(icons::table(kind).size_4().text_color(muted))
+                    .child(icons::object(folder).size_4().text_color(muted))
                     .child(div().flex_1().truncate().child(name.clone()))
                     .child(
                         div()
@@ -228,7 +228,7 @@ impl Render for Search {
                     .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Finds tables of the databases you have opened in the sidebar.")
+                    .child("Finds the tables and views of folders you have opened in the sidebar.")
             })
             .on_query(move |text, _, cx| {
                 // Fails only when the search is closing.
@@ -295,7 +295,7 @@ mod tests {
         ui.with(cx, |window, cx| window.press("escape", cx));
         ui.with(cx, |window, cx| window.press("escape", cx));
 
-        ui.click_row("shop", cx);
+        ui.open_tables("shop", cx);
         ui.wait_until("the counts", cx, |window| {
             let rows = window.find_all_by_role(Role::TreeItem);
             rows.iter()

@@ -4,8 +4,10 @@ mod address;
 mod batches;
 mod catalog;
 mod connect;
+mod edit;
 mod highlight;
 mod messages;
+mod objects;
 mod reads;
 mod scanner;
 mod value;
@@ -16,9 +18,10 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use tiberius::{Client, QueryItem, error::Error};
 use timora_core::{
-    Capabilities, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
-    DriverError, ErrorKind, Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row,
-    ServerMessage, Table, TableRowCount,
+    Capabilities, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject, Driver,
+    DriverError, EditableRows, ErrorKind, Folder, FolderParent, Highlighter, Interrupted,
+    QueryLanguage, QueryOutput, Reach, Row, RowChanges, RowsRequest, Saved, ServerMessage, Table,
+    TableDesign, TableRowCount,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{compat::Compat, sync::CancellationToken};
@@ -63,6 +66,14 @@ impl Driver for SqlServer {
 
     fn connection_string(&self, text: &str) -> Option<Result<ConnectionString, String>> {
         address::connection_string(text)
+    }
+
+    fn browse(&self, table: &Table) -> Option<String> {
+        Some(catalog::select_top(table))
+    }
+
+    fn folders(&self, parent: FolderParent) -> &'static [Folder] {
+        objects::folders(parent)
     }
 
     async fn connect(
@@ -158,6 +169,63 @@ impl Connection for SqlServerConnection {
         rows.into_iter().map(catalog::table).collect()
     }
 
+    async fn list_objects(
+        &mut self,
+        database: &str,
+        owner: Option<&Table>,
+        folder: Folder,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<DbObject>, DriverError> {
+        let path = self.path(database)?;
+        let sql = objects::list(&path, owner, folder)
+            .ok_or_else(|| DriverError::unsupported("listing these objects"))?;
+        let rows = self.fetch(&sql, cancel).await?;
+        rows.into_iter().map(objects::object).collect()
+    }
+
+    async fn describe_table(
+        &mut self,
+        database: &str,
+        table: &Table,
+        cancel: &CancellationToken,
+    ) -> Result<TableDesign, DriverError> {
+        let sql = objects::design(&self.path(database)?, table);
+        let rows = self.fetch(&sql, cancel).await?;
+        if rows.is_empty() {
+            return Err(gone());
+        }
+        let columns = rows.into_iter().map(objects::column_design);
+        Ok(TableDesign {
+            columns: columns.collect::<Result<_, _>>()?,
+            note: None,
+        })
+    }
+
+    async fn read_rows(
+        &mut self,
+        request: &RowsRequest,
+        cancel: &CancellationToken,
+    ) -> Result<EditableRows, DriverError> {
+        let path = self.path(&request.database)?;
+        let columns = self.columns(&path, &request.table, cancel).await?;
+        let sql = edit::read(&path, request, &columns)?;
+        let rows = self.fetch(&sql, cancel).await?;
+        Ok(edit::rows(&columns, rows))
+    }
+
+    async fn save_rows(&mut self, changes: &RowChanges, cancel: &CancellationToken) -> Saved {
+        match self.save_all(changes, cancel).await {
+            Ok(()) => Saved {
+                count: changes.changes.len(),
+                error: None,
+            },
+            Err(error) => Saved {
+                count: 0,
+                error: Some(error),
+            },
+        }
+    }
+
     async fn estimate_row_counts(
         &mut self,
         database: &str,
@@ -210,7 +278,83 @@ impl Connection for SqlServerConnection {
     }
 }
 
+/// How long a change waits for others that hold the same row.
+const LOCK_TIMEOUT: &str = "SET LOCK_TIMEOUT 15000";
+
+/// What a session starts with.
+const USUAL_OPTIONS: &str = "SET XACT_ABORT OFF; SET LOCK_TIMEOUT -1";
+
+fn gone() -> DriverError {
+    DriverError::new(
+        ErrorKind::Server,
+        "The table is not there any more, or this user may not see it.",
+    )
+}
+
 impl SqlServerConnection {
+    async fn columns(
+        &mut self,
+        path: &str,
+        table: &Table,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<edit::Column>, DriverError> {
+        let rows = self.fetch(&edit::columns(path, table), cancel).await?;
+        if rows.is_empty() {
+            return Err(gone());
+        }
+        rows.into_iter().map(edit::column).collect()
+    }
+
+    /// All changes or none, in one transaction.
+    async fn save_all(
+        &mut self,
+        changes: &RowChanges,
+        cancel: &CancellationToken,
+    ) -> Result<(), DriverError> {
+        let RowChanges {
+            database,
+            table,
+            changes,
+        } = changes;
+        let path = self.path(database)?;
+        let columns = self.columns(&path, table, cancel).await?;
+        let statements = changes
+            .iter()
+            .map(|change| edit::change(&path, table, &columns, change))
+            .collect::<Result<Vec<_>, _>>()?;
+        // With this option the server also undoes everything after an error.
+        let begin = format!("{LOCK_TIMEOUT}; SET XACT_ABORT ON; BEGIN TRANSACTION");
+        let written = async {
+            self.fetch(&begin, cancel).await?;
+            for statement in &statements {
+                self.fetch(statement, cancel).await?;
+            }
+            Ok(())
+        };
+        let written = written.await;
+        let unstoppable = CancellationToken::new();
+        if let Err(error) = written {
+            if self.is_open() {
+                // If this fails the connection is lost, and the server undoes it.
+                let undo = format!("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; {USUAL_OPTIONS}");
+                let _ = self.fetch(&undo, &unstoppable).await;
+            }
+            return Err(error);
+        }
+        // Not to be cancelled: nobody would know whether it was in time.
+        let commit = format!("COMMIT TRANSACTION; {USUAL_OPTIONS}");
+        let committed = self.fetch(&commit, &unstoppable).await;
+        committed.map(|_| ()).map_err(|error| match error.kind {
+            ErrorKind::ConnectionLost => DriverError {
+                message: "The connection was lost at the end, so the changes may or may not be \
+                          saved. Load the rows again to see."
+                    .into(),
+                ..error
+            },
+            _ => error,
+        })
+    }
+
     /// What to write before the name of a view in this database.
     fn path(&self, database: &str) -> Result<String, DriverError> {
         if !self.one_database {

@@ -7,8 +7,8 @@ use std::{
 
 use gpui_kit::{Context, Entity, SharedString, Task};
 use timora_core::{
-    Answer, Capabilities, DriverError, Event, EventKind, Reach, RequestHandle, RequestId, RowCount,
-    Session, Table, TableRowCount,
+    Answer, Capabilities, DbObject, DriverError, Event, EventKind, Folder, FolderParent, Reach,
+    RequestHandle, RequestId, RowCount, Session, Table, TableRowCount,
 };
 
 use crate::connections::{Connections, Problem, SavedConnection};
@@ -23,6 +23,10 @@ pub(super) const IDLE: Duration = Duration::from_secs(60);
 pub enum Place {
     Server,
     Database(String),
+    /// A folder in a database, in another folder or below an object.
+    Folder(Box<Place>, Folder),
+    /// An object, with the folder that lists it.
+    Object(Box<Place>, Table),
 }
 
 impl Place {
@@ -30,26 +34,81 @@ impl Place {
         match self {
             Self::Server => None,
             Self::Database(name) => Some(name),
+            Self::Folder(parent, _) | Self::Object(parent, _) => parent.database(),
+        }
+    }
+
+    pub fn folder(self, folder: Folder) -> Self {
+        Self::Folder(Box::new(self), folder)
+    }
+
+    pub fn object(self, object: Table) -> Self {
+        Self::Object(Box::new(self), object)
+    }
+
+    /// The place that contains this one.
+    pub fn parent(&self) -> Option<Self> {
+        match self {
+            Self::Server => None,
+            Self::Database(_) => Some(Self::Server),
+            Self::Folder(parent, _) | Self::Object(parent, _) => Some((**parent).clone()),
+        }
+    }
+
+    /// This place and those that contain it, from the inside.
+    pub fn path(&self) -> impl Iterator<Item = Self> + use<> {
+        std::iter::successors(Some(self.clone()), Self::parent)
+    }
+
+    fn is_within(&self, other: &Self) -> bool {
+        self.path().any(|place| place == *other)
+    }
+
+    /// The object that the folder of this place is below, if it is.
+    fn owner(&self) -> Option<&Table> {
+        match self {
+            Self::Folder(parent, _) => match &**parent {
+                Self::Object(_, object) => Some(object),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Where its folders are, if it has some.
+    fn as_parent(&self) -> Option<FolderParent> {
+        match self {
+            Self::Server => None,
+            Self::Database(_) => Some(FolderParent::Database),
+            Self::Folder(_, folder) => Some(FolderParent::Folder(*folder)),
+            Self::Object(parent, _) => match &**parent {
+                Self::Folder(_, folder) => Some(FolderParent::ObjectIn(*folder)),
+                _ => None,
+            },
         }
     }
 }
 
 pub enum Contents {
     Databases(Vec<String>),
-    Tables(Vec<CountedTable>),
+    Folders(&'static [Folder]),
+    Objects(Vec<Item>),
 }
 
-pub struct CountedTable {
-    pub table: Table,
+/// An object in the list of a folder.
+pub struct Item {
+    pub object: Table,
     /// The name to show.
     pub label: SharedString,
+    /// A few words about it. Can be empty.
+    pub detail: SharedString,
     /// `None` until the server has answered, or if it has no estimate.
     pub rows: Option<RowCount>,
 }
 
 /// A place that has been expanded.
 #[derive(Default)]
-struct Folder {
+struct Level {
     expanded: bool,
     /// The list being loaded. Dropping it cancels the request.
     request: Option<Pending>,
@@ -107,7 +166,7 @@ pub struct Catalog {
     /// `None` if this version does not know the database. It never opens.
     capabilities: Option<Capabilities>,
     link: Link,
-    folders: HashMap<Place, Folder>,
+    levels: HashMap<Place, Level>,
     /// Places whose tables still need row counts.
     uncounted: VecDeque<Place>,
     counting: Option<(Place, RequestHandle)>,
@@ -133,7 +192,7 @@ impl Catalog {
             connection,
             connections,
             link: Link::Connecting,
-            folders: HashMap::new(),
+            levels: HashMap::new(),
             uncounted: VecDeque::new(),
             counting: None,
             connecting: None,
@@ -168,9 +227,7 @@ impl Catalog {
     }
 
     pub fn is_expanded(&self, place: &Place) -> bool {
-        self.folders
-            .get(place)
-            .is_some_and(|folder| folder.expanded)
+        self.levels.get(place).is_some_and(|level| level.expanded)
     }
 
     /// Whether there is something to cancel: the connection attempt, the list
@@ -188,16 +245,16 @@ impl Catalog {
     pub fn is_listing(&self, place: &Place) -> bool {
         (*place == Place::Server && matches!(self.link, Link::Connecting))
             || self
-                .folders
+                .levels
                 .get(place)
-                .is_some_and(|folder| folder.request.is_some())
+                .is_some_and(|level| level.request.is_some())
     }
 
     /// Whether a place waits for the connection to its own database.
     pub fn is_connecting(&self, place: &Place) -> bool {
-        self.folders
+        self.levels
             .get(place)
-            .is_some_and(|folder| matches!(folder.request, Some(Pending::Waiting)))
+            .is_some_and(|level| matches!(level.request, Some(Pending::Waiting)))
     }
 
     pub fn view(&self, place: &Place) -> View<'_> {
@@ -205,9 +262,9 @@ impl Catalog {
             Link::Connecting => View::Loading,
             Link::Closed(problem) => View::Failed(problem),
             Link::Open => match self
-                .folders
+                .levels
                 .get(place)
-                .and_then(|folder| folder.contents.as_ref())
+                .and_then(|level| level.contents.as_ref())
             {
                 None => View::Loading,
                 Some(Err(problem)) => View::Failed(problem),
@@ -225,38 +282,36 @@ impl Catalog {
     }
 
     pub fn warning(&self, place: &Place) -> Option<&Problem> {
-        self.folders.get(place)?.warning.as_ref()
+        self.levels.get(place)?.warning.as_ref()
     }
 
-    /// Every table that is loaded, database by database.
-    pub fn tables(&self) -> impl Iterator<Item = (&str, &CountedTable)> {
-        let server = self.folders.get(&Place::Server);
+    /// Every object with rows that is loaded, database by database, with its folder.
+    pub fn tables(&self, folders: &[Folder]) -> Vec<(Place, &Item)> {
+        let server = self.levels.get(&Place::Server);
         let databases = match server.and_then(|server| server.contents.as_ref()) {
             Some(Ok(Contents::Databases(names))) => names.as_slice(),
             _ => &[],
         };
-        databases.iter().flat_map(|name| {
-            let folder = self.folders.get(&Place::Database(name.clone()));
-            let tables = match folder.and_then(|folder| folder.contents.as_ref()) {
-                Some(Ok(Contents::Tables(tables))) => tables.as_slice(),
-                _ => &[],
-            };
-            tables.iter().map(|table| (name.as_str(), table))
-        })
-    }
-
-    pub fn table(&self, place: &Place, index: usize) -> Option<&CountedTable> {
-        match self.folders.get(place)?.contents.as_ref()? {
-            Ok(Contents::Tables(tables)) => tables.get(index),
-            _ => None,
+        let mut found = Vec::new();
+        for name in databases {
+            for folder in folders.iter().filter(|folder| folder.has_rows()) {
+                let place = Place::Database(name.clone()).folder(*folder);
+                let level = self.levels.get(&place);
+                if let Some(Ok(Contents::Objects(items))) =
+                    level.and_then(|level| level.contents.as_ref())
+                {
+                    found.extend(items.iter().map(|item| (place.clone(), item)));
+                }
+            }
         }
+        found
     }
 
     /// Shows a place and loads it if needed. After a failure this tries again.
     pub fn expand(&mut self, place: &Place, cx: &mut Context<Self>) {
-        let folder = self.folders.entry(place.clone()).or_default();
-        folder.expanded = true;
-        let needs_list = folder.request.is_none() && !matches!(folder.contents, Some(Ok(_)));
+        let level = self.levels.entry(place.clone()).or_default();
+        level.expanded = true;
+        let needs_list = level.request.is_none() && !matches!(level.contents, Some(Ok(_)));
         match self.link {
             Link::Closed(_) => self.connect(cx),
             Link::Open if needs_list => self.load(place, cx),
@@ -266,8 +321,8 @@ impl Catalog {
     }
 
     pub fn collapse(&mut self, place: &Place, cx: &mut Context<Self>) {
-        if let Some(folder) = self.folders.get_mut(place) {
-            folder.expanded = false;
+        if let Some(level) = self.levels.get_mut(place) {
+            level.expanded = false;
         }
         cx.notify();
     }
@@ -281,13 +336,11 @@ impl Catalog {
             }
             return;
         }
-        let mut places = vec![place.clone()];
-        if *place == Place::Server {
-            let databases = self.folders.keys().filter(|folder| *folder != place);
-            places.extend(databases.cloned());
-        }
+        let below = self.levels.keys();
+        let below = below.filter(|other| *other != place && other.is_within(place));
+        let places: Vec<_> = [place].into_iter().chain(below).cloned().collect();
         for place in places {
-            if self.is_expanded(&Place::Server) && self.is_expanded(&place) {
+            if place.path().all(|place| self.is_expanded(&place)) {
                 self.load(&place, cx);
             } else {
                 self.forget(&place);
@@ -301,11 +354,11 @@ impl Catalog {
     pub fn cancel(&mut self, place: &Place, cx: &mut Context<Self>) {
         self.uncounted.retain(|uncounted| uncounted != place);
         self.counting.take_if(|(counting, _)| counting == place);
-        if let Some(folder) = self.folders.get_mut(place)
-            && folder.request.take().is_some()
-            && folder.contents.is_none()
+        if let Some(level) = self.levels.get_mut(place)
+            && level.request.take().is_some()
+            && level.contents.is_none()
         {
-            folder.expanded = false;
+            level.expanded = false;
         }
         self.count_next(cx);
         cx.notify();
@@ -314,7 +367,7 @@ impl Catalog {
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.close();
         self.link = Link::Connecting;
-        self.folders.entry(Place::Server).or_default().expanded = true;
+        self.levels.entry(Place::Server).or_default().expanded = true;
         let opening = self
             .connections
             .update(cx, |connections, cx| connections.open(&self.connection, cx));
@@ -362,8 +415,8 @@ impl Catalog {
         self.others.clear();
         self.counting = None;
         self.uncounted.clear();
-        for folder in self.folders.values_mut() {
-            folder.request = None;
+        for level in self.levels.values_mut() {
+            level.request = None;
         }
     }
 
@@ -409,10 +462,10 @@ impl Catalog {
         if let Some((place, _)) = self.counting.take_if(|(_, request)| answers(request)) {
             self.show_counts(&place, result);
         } else if let Some(place) = self
-            .folders
+            .levels
             .iter()
-            .find(|(_, folder)| {
-                matches!(&folder.request, Some(Pending::Sent(request)) if answers(request))
+            .find(|(_, level)| {
+                matches!(&level.request, Some(Pending::Sent(request)) if answers(request))
             })
             .map(|(place, _)| place.clone())
         {
@@ -514,11 +567,11 @@ impl Catalog {
             return;
         }
         let waiting: Vec<_> = self
-            .folders
+            .levels
             .iter()
-            .filter(|(place, folder)| {
+            .filter(|(place, level)| {
                 place.database() == Some(database)
-                    && matches!(folder.request, Some(Pending::Waiting))
+                    && matches!(level.request, Some(Pending::Waiting))
             })
             .map(|(place, _)| place.clone())
             .collect();
@@ -533,9 +586,9 @@ impl Catalog {
     /// waited for it. The rest of the server goes on.
     fn lose(&mut self, database: &str, problem: &Problem, cx: &mut Context<Self>) {
         self.others.remove(database);
-        for (place, folder) in &mut self.folders {
-            if place.database() == Some(database) && folder.request.take().is_some() {
-                folder.contents = Some(Err(problem.clone()));
+        for (place, level) in &mut self.levels {
+            if place.database() == Some(database) && level.request.take().is_some() {
+                level.contents = Some(Err(problem.clone()));
             }
         }
         let below = |place: &Place| place.database() == Some(database);
@@ -543,8 +596,8 @@ impl Catalog {
         let uncounted = self.uncounted.iter().filter(|place| below(place)).cloned();
         let without_counts: Vec<_> = uncounted.chain(counting.map(|(place, _)| place)).collect();
         for place in without_counts {
-            if let Some(folder) = self.folders.get_mut(&place) {
-                folder.warning = Some(no_counts(problem.message.clone()));
+            if let Some(level) = self.levels.get_mut(&place) {
+                level.warning = Some(no_counts(problem.message.clone()));
             }
         }
         self.uncounted.retain(|place| !below(place));
@@ -555,14 +608,14 @@ impl Catalog {
     /// Closes connections to other databases that have nothing to do: at once
     /// if they are not open yet, as after a cancellation, or else in a while.
     fn close_idle(&mut self, cx: &mut Context<Self>) {
-        let (folders, uncounted, counting) = (&self.folders, &self.uncounted, &self.counting);
+        let (levels, uncounted, counting) = (&self.levels, &self.uncounted, &self.counting);
         self.others.retain(|database, link| {
             let below = |place: &Place| place.database() == Some(database);
             let is_busy = uncounted.iter().any(below)
                 || counting.as_ref().is_some_and(|(place, _)| below(place))
-                || folders
+                || levels
                     .iter()
-                    .any(|(place, folder)| below(place) && folder.request.is_some());
+                    .any(|(place, level)| below(place) && level.request.is_some());
             if is_busy {
                 link.closing = None;
             } else if link.connected && link.closing.is_none() {
@@ -580,32 +633,37 @@ impl Catalog {
         let contents = match result {
             Ok(Answer::Databases(names)) => Ok(Contents::Databases(names)),
             Ok(Answer::Tables(tables)) => {
-                let label = |table: Table| CountedTable {
-                    label: table
-                        .label(self.capabilities.and_then(|can| can.default_schema))
-                        .into(),
-                    table,
-                    rows: None,
-                };
-                let mut tables: Vec<_> = tables.into_iter().map(label).collect();
-                tables
-                    .sort_by_cached_key(|table| (table.label.to_lowercase(), table.label.clone()));
-                Ok(Contents::Tables(tables))
+                let items = tables.into_iter().map(|table| (table, String::new()));
+                Ok(Contents::Objects(self.items(place, items)))
+            }
+            Ok(Answer::Objects(objects)) => {
+                let items = objects.into_iter().map(|object| {
+                    let DbObject {
+                        schema,
+                        name,
+                        detail,
+                    } = object;
+                    (Table { schema, name }, detail)
+                });
+                Ok(Contents::Objects(self.items(place, items)))
             }
             Ok(_) => Err(Problem::unexpected_answer()),
             Err(error) => Err(Problem::from(&error)),
         };
-        if let Ok(Contents::Databases(names)) = &contents {
-            let databases = self.folders.keys();
-            let gone = databases.filter(|folder| {
-                let name = folder.database();
-                name.is_some_and(|name| !names.iter().any(|listed| listed == name))
-            });
-            for database in gone.cloned().collect::<Vec<_>>() {
-                self.forget(&database);
+        let is_gone = |other: &Place| match (&contents, other) {
+            (Ok(Contents::Databases(names)), Place::Database(name)) => !names.contains(name),
+            (Ok(Contents::Objects(items)), Place::Object(parent, object)) => {
+                **parent == *place && !items.iter().any(|item| item.object == *object)
             }
+            _ => false,
+        };
+        let gone = self.levels.keys();
+        let gone = gone.filter(|other| other.path().any(|place| is_gone(&place)));
+        for place in gone.cloned().collect::<Vec<_>>() {
+            self.forget(&place);
         }
-        let has_tables = matches!(&contents, Ok(Contents::Tables(tables)) if !tables.is_empty());
+        let has_tables = matches!(place, Place::Folder(_, folder) if folder.has_tables())
+            && matches!(&contents, Ok(Contents::Objects(items)) if !items.is_empty());
         if has_tables
             && self
                 .capabilities
@@ -613,24 +671,24 @@ impl Catalog {
         {
             self.uncounted.push_back(place.clone());
         }
-        if let Some(folder) = self.folders.get_mut(place) {
-            folder.request = None;
-            folder.contents = Some(contents);
+        if let Some(level) = self.levels.get_mut(place) {
+            level.request = None;
+            level.contents = Some(contents);
         }
     }
 
     fn show_counts(&mut self, place: &Place, result: Result<Answer, DriverError>) {
-        let Some(folder) = self.folders.get_mut(place) else {
+        let Some(level) = self.levels.get_mut(place) else {
             return;
         };
         let counts = match result {
             Ok(Answer::RowCounts(counts)) => counts,
             Ok(_) => {
-                folder.warning = Some(Problem::unexpected_answer());
+                level.warning = Some(Problem::unexpected_answer());
                 return;
             }
             Err(error) => {
-                folder.warning = Some(no_counts(error.message.into()));
+                level.warning = Some(no_counts(error.message.into()));
                 return;
             }
         };
@@ -638,19 +696,49 @@ impl Catalog {
             .into_iter()
             .map(|TableRowCount { table, rows }| (table, rows))
             .collect();
-        if let Some(Ok(Contents::Tables(tables))) = &mut folder.contents {
-            for counted in tables {
-                counted.rows = counts.get(&counted.table).copied();
+        if let Some(Ok(Contents::Objects(items))) = &mut level.contents {
+            for item in items {
+                item.rows = counts.get(&item.object).copied();
             }
         }
     }
 
+    /// What a folder lists, in the order to show it.
+    fn items(&self, place: &Place, objects: impl Iterator<Item = (Table, String)>) -> Vec<Item> {
+        let default_schema = self.capabilities.and_then(|can| can.default_schema);
+        let items = objects.map(|(object, detail)| Item {
+            label: object.label(default_schema).into(),
+            detail: detail.into(),
+            object,
+            rows: None,
+        });
+        let mut items: Vec<_> = items.collect();
+        // Below an object the order means something, such as that of the columns.
+        if place.owner().is_none() {
+            items.sort_by_cached_key(|item| (item.label.to_lowercase(), item.label.clone()));
+        }
+        items
+    }
+
+    /// The folders at a place that needs no request, because every one has the same.
+    fn folders_at(&self, place: &Place, cx: &Context<Self>) -> Option<&'static [Folder]> {
+        let connections = self.connections.read(cx);
+        let folders = connections.folders(self.connection.kind, place.as_parent()?);
+        let is_list = matches!(place, Place::Folder(..)) && folders.is_empty();
+        (!is_list).then_some(folders)
+    }
+
     /// Asks for the list of a place, ahead of any row counts.
     fn load(&mut self, place: &Place, cx: &mut Context<Self>) {
-        let folder = self.folders.entry(place.clone()).or_default();
-        folder.contents.take_if(|contents| contents.is_err());
-        folder.warning = None;
-        folder.request = None;
+        if let Some(folders) = self.folders_at(place, cx) {
+            let level = self.levels.entry(place.clone()).or_default();
+            level.contents = Some(Ok(Contents::Folders(folders)));
+            return;
+        }
+        let level = self.levels.entry(place.clone()).or_default();
+        level.contents.take_if(|contents| contents.is_err());
+        level.warning = None;
+        level.request = None;
         self.uncounted.retain(|uncounted| uncounted != place);
         if let Some((counting, _)) = self.counting.take()
             && counting != *place
@@ -666,8 +754,8 @@ impl Catalog {
             ) => self.list_from(database.clone(), cx),
             _ => self.request(place, cx),
         };
-        if let Some(folder) = self.folders.get_mut(place) {
-            folder.request = request;
+        if let Some(level) = self.levels.get_mut(place) {
+            level.request = request;
         }
         self.close_idle(cx);
     }
@@ -678,9 +766,16 @@ impl Catalog {
             self.connect_to(database, cx);
             return Some(Pending::Waiting);
         };
-        Some(Pending::Sent(match place {
-            Place::Server => session.list_databases(),
-            Place::Database(database) => session.list_tables(database),
+        Some(Pending::Sent(match (place, place.database()) {
+            (Place::Folder(_, folder), Some(database)) if folder.has_tables() => {
+                session.list_tables(database)
+            }
+            (Place::Folder(_, folder), Some(database)) => {
+                session.list_objects(database, place.owner().cloned(), *folder)
+            }
+            (Place::Server, _) => session.list_databases(),
+            // These have the same folders everywhere.
+            (Place::Database(_) | Place::Object(..) | Place::Folder(..), _) => return None,
         }))
     }
 
@@ -697,9 +792,9 @@ impl Catalog {
                     Ok(names) => this.show_list(&Place::Server, Ok(Answer::Databases(names))),
                     Err(Problem { message, .. }) => {
                         let request = this.request(&Place::Server, cx);
-                        if let Some(folder) = this.folders.get_mut(&Place::Server) {
-                            folder.request = request;
-                            folder.warning = Some(Problem {
+                        if let Some(level) = this.levels.get_mut(&Place::Server) {
+                            level.request = request;
+                            level.warning = Some(Problem {
                                 title: "Other databases are not listed",
                                 message: format!(
                                     "The list is in the database “{database}”, which could not be \
@@ -719,7 +814,7 @@ impl Catalog {
     }
 
     fn count_next(&mut self, cx: &mut Context<Self>) {
-        let listing = self.folders.values().any(|folder| folder.request.is_some());
+        let listing = self.levels.values().any(|level| level.request.is_some());
         if !listing
             && self.counting.is_none()
             && let Some(place) = self.uncounted.front().cloned()
@@ -744,7 +839,7 @@ impl Catalog {
 
     /// Drops a place with its requests.
     fn forget(&mut self, place: &Place) {
-        self.folders.remove(place);
+        self.levels.remove(place);
         self.uncounted.retain(|uncounted| uncounted != place);
         self.counting.take_if(|(counting, _)| counting == place);
     }
