@@ -31,8 +31,10 @@ because folding needs to know where a statement ends.
 
 **Other databases.** PostgreSQL can bring its own `Highlighter`, or go back to the
 kit's grammar with the `tree-sitter-sql` feature. MongoDB can use either as well.
-The choice is made in `query/highlight.rs`. A tab gets its colours when it opens,
-which has to change once connections can be of different kinds.
+The choice is made in `query/highlight.rs`. A tab gets its colours for SQL when it
+opens, which has to change once connections can be of different kinds. An editor that
+had a highlighter of ours cannot go back to the kit's grammars, see
+[decision 11](0011-kinds-of-text.md).
 
 **Revisit if** we need more than colours from the text, such as folding or
 completion. Then try `tree-sitter-mssql` first.

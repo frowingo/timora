@@ -33,7 +33,12 @@ simple queries without the app ever freezing.
 - [x] Copy cells and rows from a result
 - [x] Export all rows of a result to Excel or CSV, also past the row limit
 - [x] Highlight T-SQL, also while a statement is unfinished
-- [x] Ask before the text of a query is lost: closing a tab, the window or the app
+- [x] Keep open tabs, so they are there again at the next start. Quitting does not
+  ask, closing a tab with unsaved text does
+- [x] Save a tab to a file, and open files: SQL, JSON and other text
+- [x] Find out whether a new tab is SQL, JSON or plain text, and beautify JSON
+- [ ] Decide whether to warn about an open transaction when closing a tab or
+  quitting. The driver would have to ask for `@@TRANCOUNT` after each run
 
 ## Phase 2: PostgreSQL and MongoDB
 

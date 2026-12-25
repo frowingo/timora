@@ -160,15 +160,37 @@ into rows for the kit's tree, which draws only the visible ones.
 - When a session ends, the tab connects again once and says that temporary
   tables and transactions are gone. It never runs the query again by itself. As
   in the explorer, a lost connection is noticed at the next request.
-- Text is not saved, so closing a tab that has some asks first. Closing the window
-  or quitting asks once for all tabs (`query/closing.rs`). Whatever closes the
-  window must go through `Workspace::close` or `may_close`. macOS does not let the
-  app ask when it is ended from the Dock or by logging out, because GPUI does not
-  pass that question on.
-- Colours come from the driver, see
+- Open tabs are kept on disk and come back at the next start, without connecting
+  or reading a password. See "Tabs and files" below.
+- Colours for SQL come from the driver, see
   [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.
+
+### Tabs and files
+
+`Document` in `query/document.rs` is the text of a tab: its file, its kind and what
+is kept of it.
+
+- `Keeper` in `query/kept.rs` writes the open tabs shortly after a change, to
+  `~/Library/Application Support/Timora/tabs` on macOS and
+  `~/.local/share/timora/tabs` on Linux. Scripts can contain secrets, so only the user
+  can read them, and no text goes anywhere else. See
+  [decision 10](decisions/0010-kept-tabs.md).
+- Whatever closes the window must go through `Workspace::close` or `may_close`,
+  which write the tabs a last time and cancel what runs. If the system ends the app,
+  the `Keeper` writes when GPUI says that it quits, which gives it 200 ms.
+- Ending the app does not wait for an export, so `Unfinished` in `query/export.rs`
+  removes its temporary file. After a crash one can stay, named `.timora-…`.
+- An open transaction ends with its session, and the server undoes it. Timora does
+  not know whether there is one, so it says nothing when quitting.
+- A file is written only when the user saves. It is replaced in one step, as UTF-8
+  and with its line endings. If it was changed or removed since it was read or
+  written, saving asks first.
+- Closing a tab asks only if text would be lost (`query/closing.rs`): it has text and
+  no file, or changes that are not in its file.
+- A tab is SQL, JSON or plain text (`query/kind.rs`). See
+  [decision 11](decisions/0011-kinds-of-text.md).
 
 ### Copying and exporting
 
