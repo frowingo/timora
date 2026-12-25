@@ -48,6 +48,19 @@ simple queries without the app ever freezing.
 - [ ] Decide whether to warn about an open transaction when closing a tab or
   quitting. The driver would have to ask for `@@TRANCOUNT` after each run
 
+## Interface design
+
+Icon, themes and window as described in `docs/design/README.md`.
+
+- [ ] Load the two themes, with the app's own colours in one module
+- [ ] Choose the theme, and keep the choice
+- [ ] Change the app icon with the theme. Needs a way around the ban on `unsafe` code,
+  see `docs/design/README.md`
+- [ ] Window frame: status bar, tabs, toolbar and connection state
+- [ ] Start screen when no tab is open
+- [ ] Search for tables and commands from the title bar
+- [ ] Activity bar, once there is a second view for it
+
 ## Phase 2: MongoDB and PostgreSQL
 
 - [x] MongoDB driver: connect, list, estimate counts, `find`, `aggregate`, counts and
@@ -70,7 +83,7 @@ simple queries without the app ever freezing.
 
 - [ ] Tests for very large results, dropped connections and slow servers
 - [ ] Limit the size of a single value. Only the number of rows is limited today
-- [ ] macOS app bundle
+- [ ] macOS app bundle, with `docs/design/icons/app-icon-morpho.svg`
 
 ## Later
 
