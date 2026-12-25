@@ -17,6 +17,8 @@ Install [rustup](https://rustup.rs), then:
 cargo run
 ```
 
+To build an app you can install on a Mac, see [docs/releasing.md](docs/releasing.md).
+
 More in [docs/development.md](docs/development.md).
 
 ## License

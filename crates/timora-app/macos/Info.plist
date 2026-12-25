@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Timora</string>
+	<key>CFBundleExecutable</key>
+	<string>timora</string>
+	<key>CFBundleIconFile</key>
+	<string>Timora</string>
+	<!-- Never change it: macOS ties permissions to it. See docs/decisions/0018-macos-app.md. -->
+	<key>CFBundleIdentifier</key>
+	<string>io.github.frowingo.timora</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Timora</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<!-- scripts/package-macos.sh puts in the version of Cargo.toml. -->
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>VERSION</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Licensed under Apache-2.0</string>
+	<!-- What macOS shows when it asks the user for permission. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Timora connects to the database servers you add, which can be on your network.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Timora shows the folders and files you open.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Timora shows the folders and files you open.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Timora shows the folders and files you open.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Timora shows the folders and files you open.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Timora shows the folders and files you open.</string>
+</dict>
+</plist>

@@ -93,9 +93,11 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 - [ ] Tests for very large results, dropped connections and slow servers
 - [ ] Limit the size of a single value. Only the number of rows is limited today
-- [ ] macOS app bundle, with `docs/design/icons/app-icon-morpho.svg`. Sign it with a
-  Developer ID: the keychain ties its permission to the signature, and every
-  `cargo run` after a change looks like another app, so it asks for the password again
+- [x] macOS app in a disk image, with a script and a workflow. See `docs/releasing.md`
+- [ ] Build it signed with the owner's Developer ID certificate, and check that macOS asks
+  for a password of the keychain only once
+- [ ] Have Apple check it (notarization), before anyone else gets it
+- [ ] List the licences of all libraries in the app, before anyone else gets it
 
 ## Later
 
