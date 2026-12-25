@@ -26,6 +26,7 @@ use gpui_kit::{
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader};
 
 use super::text_file;
+use crate::files::reveal_label;
 
 /// Not every graphics card takes more, and no screen shows more.
 const LARGEST_SIDE: u32 = 4096;
@@ -207,10 +208,6 @@ impl Render for FileView {
             Shown::Picture { about, .. } | Shown::Text { about, .. } => about.clone(),
             Shown::Nothing | Shown::Other { .. } => SharedString::default(),
         };
-        let reveal = match cfg!(target_os = "macos") {
-            true => "Show in Finder",
-            false => "Show in Folder",
-        };
         let toolbar = h_flex()
             .h(rems(2.625))
             .px_3()
@@ -225,7 +222,7 @@ impl Render for FileView {
                 Button::new("reveal-file")
                     .outline()
                     .small()
-                    .label(reveal)
+                    .label(reveal_label())
                     .on_click(cx.listener(|this, _, _, cx| cx.reveal_path(&this.path))),
             );
         let middle = || h_flex().size_full().justify_center();

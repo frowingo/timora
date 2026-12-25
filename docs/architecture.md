@@ -9,7 +9,7 @@
 | `timora-app` | Windows, views and commands | Queries built for a specific database |
 
 Dependencies point towards `timora-core`. Inside the app, code is grouped by
-feature (`connections`, `explorer`, `query`), not by kind (`views`, `models`). `workspace`
+feature (`connections`, `explorer`, `files`, `history`, `query`), not by kind (`views`, `models`). `workspace`
 arranges the features and holds no feature logic. A feature becomes its own
 crate when it has enough code to benefit, not before.
 
@@ -203,7 +203,7 @@ activity bar, the sidebar and the status bar; the rest belongs to `QueryPane`.
 - `theme.rs` loads the theme sets from `docs/design/themes`, which are compiled into
   the app, and has the app's own colours (`theme::colors`). A test compares those with
   `app-tokens.json`. No other module names a colour that is not in `cx.theme()`.
-- The activity bar chooses the `View` that the sidebar shows: the connections or the
+- The activity bar chooses the `View` that the sidebar shows: connections, files, history or the
   settings (`settings.rs`). Another view needs a variant and a button there.
 - The theme, and whether it is light, dark or follows the system, is chosen in the
   settings, the View menu or the search. `ThemeChoice` holds it and writes it to
@@ -247,6 +247,18 @@ into rows for the kit's tree, which draws only the visible ones.
   expanded is loaded again after connecting again.
 - The label of a tree item is what a screen reader says, for example
   `orders, ~1,234,567 rows`. `ListItem` has no role, so a label there is not read.
+
+## Files and history
+
+- `files.rs` shows folders of the user as a tree. A folder is read when it is expanded,
+  and all expanded ones again when the files are shown, refreshed, or the window becomes
+  active. There is no watcher. Nothing is read before the files are shown the first
+  time, because macOS asks the user before an app may look into some folders.
+- "Close Folder" only takes it out of the list. Nothing there changes the disk.
+- A folder dropped on the window is added. `QueryPane` sends it on as `PaneEvent::Folders`.
+- `history.rs` lists the queries that ran. A tab announces each run with
+  `TabEvent::Ran`. See [decision 16](decisions/0016-query-history.md).
+- Both keep their state with `Stored` in `disk.rs`, in the data folder next to the tabs.
 
 ## Queries
 
@@ -325,6 +337,15 @@ is kept of it.
 A result of documents is a table or formatted JSON (`query/json_view.rs`), and the
 choice stays for the next run. Both come from the same loaded documents in
 `ResultTable`. See [decision 15](decisions/0015-documents-as-a-table.md).
+
+### JSON in a cell
+
+- `ResultTable::is_json` decides whether a cell is drawn as a link: by the type of the
+  column, or by the first and last characters of the text, because on SQL Server JSON is
+  mostly in `nvarchar` columns. Documents and lists of MongoDB always are.
+- A click, Enter or "Open as JSON" in the menu opens it formatted in a tab. Closing that
+  tab asks nothing until the text is changed (`Document::copy_of`).
+- SQL Server cuts the result of `FOR JSON` into several rows. They are put together.
 
 ### Copying and exporting
 

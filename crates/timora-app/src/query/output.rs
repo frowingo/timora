@@ -32,10 +32,11 @@ use timora_core::{
 };
 
 use super::{
-    CopyAsJson, CopyResult, CopyWithNames,
+    CopyAsJson, CopyResult, CopyWithNames, OpenCellJson,
     export::{self, FileKind, Saved, Unfinished},
     json_view::JsonView,
-    result::{FIELD_LIMIT, Items, Part, ResultTable},
+    result::{FIELD_LIMIT, Items, OpenJson, Part, ResultTable},
+    text_file,
 };
 
 /// More results than this get a menu, because their tabs do not fit.
@@ -67,7 +68,7 @@ struct ResultView {
     table: Entity<TableState<ResultTable>>,
     /// `None` until the user wants to see it.
     json: Option<Entity<JsonView>>,
-    _selection: Subscription,
+    _changes: [Subscription; 2],
 }
 
 /// The menu of a cell. The table only offers one for rows.
@@ -93,6 +94,11 @@ pub struct ResultToExport {
 pub struct ExportAll(pub ResultToExport);
 
 impl EventEmitter<ExportAll> for Output {}
+
+/// The user wants to see this JSON in a tab. An error says why that is not possible.
+pub struct ShowJson(pub Result<String, SharedString>);
+
+impl EventEmitter<ShowJson> for Output {}
 
 /// `None` if the user cancelled.
 pub type ExportEnd = Result<Option<Saved>, String>;
@@ -305,7 +311,12 @@ impl Output {
                 .multiple(true)
         });
         self.results.push(ResultView {
-            _selection: cx.subscribe_in(&table, window, Self::on_table_event),
+            _changes: [
+                cx.subscribe_in(&table, window, Self::on_table_event),
+                cx.subscribe(&table, |this, table, OpenJson(row, column), cx| {
+                    this.open_json(&table, *row, *column, cx);
+                }),
+            ],
             table,
             json: None,
         });
@@ -348,8 +359,13 @@ impl Output {
         // The commands of the menu go to the table, where they are handled.
         focus.focus(window, cx);
         let items = table.read(cx).delegate().items();
+        let is_json = selected_json(table, cx).is_some();
         let view = PopupMenu::build(window, cx, |menu, _, _| {
-            copy_menu(menu.action_context(focus.clone()), items)
+            let menu = menu.action_context(focus.clone()).when(is_json, |menu| {
+                menu.menu("Open as JSON", Box::new(OpenCellJson))
+                    .separator()
+            });
+            copy_menu(menu, items)
         });
         view.focus_handle(cx).focus(window, cx);
         self.cell_menu = Some(CellMenu {
@@ -416,6 +432,29 @@ impl Output {
             let part = table.part(None, None);
             json.update(cx, |json, cx| json.show(part, window, cx));
         }
+    }
+
+    /// Shows the JSON of a cell in a tab of its own.
+    fn open_json(
+        &self,
+        table: &Entity<TableState<ResultTable>>,
+        row: usize,
+        column: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let part = table.read(cx).delegate().json_part(row, column);
+        // Values can be megabytes long.
+        let text = cx.background_spawn(async move { part.json_of_cell() });
+        cx.spawn(async move |this, cx| {
+            let text = text.await;
+            let text = match text.len() as u64 > text_file::MAX_SIZE {
+                true => Err("This value is too long to open. Copy or export it instead.".into()),
+                false => Ok(text),
+            };
+            // Fails only when the tab was closed.
+            let _ = this.update(cx, |_, cx| cx.emit(ShowJson(text)));
+        })
+        .detach();
     }
 
     /// Copies the selected rows, or else the selected cell, as this text.
@@ -761,6 +800,14 @@ impl Output {
                         .on_action(cx.listener(|this, _: &CopyAsJson, _, cx| {
                             this.copy(Part::to_json, cx);
                         }))
+                        .on_action(cx.listener(|this, _: &OpenCellJson, _, cx| {
+                            let Some((_, table)) = this.shown_result() else {
+                                return;
+                            };
+                            if let Some((row, column)) = selected_json(table, cx) {
+                                this.open_json(table, row, column, cx);
+                            }
+                        }))
                         .child(table)
                         .into_any_element();
                 }
@@ -892,6 +939,17 @@ impl Render for Output {
                 deferred(place.child(menu.view.clone())).with_priority(1)
             }))
     }
+}
+
+/// The row and the column of the selected cell, if it holds JSON.
+fn selected_json(table: &Entity<TableState<ResultTable>>, cx: &App) -> Option<(usize, usize)> {
+    let table = table.read(cx);
+    let (row, column) = table.selected_cell()?;
+    let column = ResultTable::data_column(column)?;
+    table
+        .delegate()
+        .is_json(row, column)
+        .then_some((row, column))
 }
 
 pub fn copy_menu(menu: PopupMenu, items: Items) -> PopupMenu {

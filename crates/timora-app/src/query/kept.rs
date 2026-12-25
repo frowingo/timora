@@ -8,8 +8,7 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Write as _},
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime},
@@ -23,7 +22,10 @@ use super::{
     kind::{Decided, Kind},
     text_file::Stamp,
 };
-use crate::connections::SavedConnection;
+use crate::{
+    connections::SavedConnection,
+    disk::{self, cannot, create_folder, free_name, open_lock, write},
+};
 
 /// Raise this when an older Timora could no longer read the list, or would lose
 /// something by writing it.
@@ -140,14 +142,9 @@ pub struct TabFolder {
 }
 
 impl TabFolder {
-    /// The place for all windows in the user's own data folder. Not the one for
-    /// configuration, which people copy between computers.
+    /// The place for all windows.
     pub fn standard_root() -> Option<PathBuf> {
-        let folder = match cfg!(target_os = "linux") {
-            true => "timora",
-            false => "Timora",
-        };
-        dirs::data_local_dir().map(|data| data.join(folder).join("tabs"))
+        disk::data_folder().map(|data| data.join("tabs"))
     }
 
     /// Takes over every folder that no running Timora uses, and reads its tabs.
@@ -466,48 +463,6 @@ fn claim(path: PathBuf) -> io::Result<Option<Claimed>> {
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => Err(error),
     }
-}
-
-fn open_lock(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    options.open(path)
-}
-
-/// Only for this user, because a script can contain secrets.
-fn create_folder(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
-}
-
-/// Replaces the file in one step. A temporary file is only for this user.
-fn write<'a>(path: &Path, chunks: impl Iterator<Item = &'a str>) -> io::Result<()> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut file = io::BufWriter::new(tempfile::NamedTempFile::new_in(folder)?);
-    for chunk in chunks {
-        file.write_all(chunk.as_bytes())?;
-    }
-    let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
-fn free_name(path: &Path) -> PathBuf {
-    let mut candidate = path.with_extension("damaged.json");
-    let mut number = 2;
-    while candidate.exists() {
-        candidate = path.with_extension(format!("damaged-{number}.json"));
-        number += 1;
-    }
-    candidate
-}
-
-fn cannot(what: &str, path: &Path, error: &io::Error) -> String {
-    format!("Couldn’t {what} {}: {error}.", path.display())
 }
 
 /// Writes the tabs shortly after they change, away from the UI thread.

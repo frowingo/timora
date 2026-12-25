@@ -32,7 +32,7 @@ actions!(
 
 const VERSION: u32 = 1;
 /// The name that GPUI has for it.
-const SYSTEM_FONT: &str = ".SystemUIFont";
+pub const SYSTEM_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

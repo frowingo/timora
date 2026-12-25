@@ -2,7 +2,10 @@
 
 mod commands;
 mod connections;
+mod disk;
 mod explorer;
+mod files;
+mod history;
 mod icons;
 mod keys;
 mod query;
@@ -67,7 +70,9 @@ fn main() -> std::io::Result<()> {
                     commands::set_menus(cx);
                     gpui_kit::open_window(options, cx, move |window, cx| {
                         window.set_window_title("Timora");
-                        cx.new(|cx| Workspace::new(connections, tabs, window, cx))
+                        cx.new(|cx| {
+                            Workspace::new(connections, tabs, disk::data_folder(), window, cx)
+                        })
                     })
                 });
                 window.await.map(|_| ())

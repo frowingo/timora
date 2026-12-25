@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, StyledExt as _, h_flex,
         radio::{Radio, RadioGroup},
-        searchable_list::SearchableVec,
+        searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
         v_flex,
     },
@@ -27,9 +27,38 @@ const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::Dark, "Dark"),
 ];
 
+/// A font in the list, written in itself so that the user sees what it looks like.
+#[derive(Clone)]
+struct Font(SharedString);
+
+impl Font {
+    fn family(&self) -> SharedString {
+        match self.0 == SYSTEM_FONT {
+            true => theme::SYSTEM_FONT.into(),
+            false => self.0.clone(),
+        }
+    }
+}
+
+impl SearchableListItem for Font {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.0.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().font_family(self.family()).child(self.0.clone())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
 pub struct SettingsPanel {
     focus: FocusHandle,
-    fonts: Entity<SelectState<SearchableVec<SharedString>>>,
+    fonts: Entity<SelectState<SearchableVec<Font>>>,
     /// Asks the system for its fonts.
     listing: Option<Task<()>>,
     _changes: [Subscription; 2],
@@ -69,7 +98,7 @@ impl SettingsPanel {
                 .into_iter()
                 .filter(|name| !name.starts_with('.'));
             let names = std::iter::once(SYSTEM_FONT.into()).chain(names.map(SharedString::from));
-            let names = SearchableVec::new(names.collect::<Vec<_>>());
+            let names = SearchableVec::new(names.map(Font).collect::<Vec<_>>());
             // Fails only when the window is closing.
             let _ = this.update_in(cx, |this, window, cx| {
                 let chosen = theme::font(cx).unwrap_or(SYSTEM_FONT.into());

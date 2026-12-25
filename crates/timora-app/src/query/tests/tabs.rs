@@ -9,7 +9,7 @@ use std::{
 use super::*;
 use crate::commands::Quit;
 
-fn text(ui: &Ui, cx: &mut TestAppContext) -> String {
+pub fn text(ui: &Ui, cx: &mut TestAppContext) -> String {
     ui.with(cx, |window, _| {
         let editor = window.find_all_by_role(Role::MultilineTextInput);
         editor[0].value().unwrap_or_default().to_owned()
@@ -17,7 +17,7 @@ fn text(ui: &Ui, cx: &mut TestAppContext) -> String {
 }
 
 /// The titles of all tabs, with the mark for changes.
-fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+pub fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     ui.with(cx, |window, _| {
         let tabs = window.find_all_by_role(Role::Tab);
         let titles = tabs.iter().filter_map(|tab| tab.label());
@@ -26,7 +26,7 @@ fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     })
 }
 
-fn kind(ui: &Ui, cx: &mut TestAppContext) -> String {
+pub fn kind(ui: &Ui, cx: &mut TestAppContext) -> String {
     let label = ui.label("choose-kind", cx).unwrap();
     label.trim_start_matches("Type: ").to_owned()
 }
@@ -660,7 +660,10 @@ fn any_file_can_be_dropped_on_the_window(cx: &mut TestAppContext) {
 
     // Without `see_drags` nothing can be dropped after a key was pressed.
     drop_files(&ui, &[setup.folder.path()], cx);
-    let (title, text) = ui.question(cx).unwrap();
-    assert!(title.starts_with("Couldn’t open"), "{title}");
-    assert!(text.contains("It is a folder."), "{text}");
+    // A folder goes to the files in the sidebar.
+    ui.wait_until("the folder", cx, |window| {
+        let rows = window.find_all_by_role(Role::TreeItem);
+        rows.iter().any(|row| row.label() == Some("a.json"))
+    });
+    assert_eq!(titles(&ui, cx).len(), 4);
 }

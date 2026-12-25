@@ -19,12 +19,15 @@ use gpui_kit::{
 use crate::{
     connections::AddConnection,
     explorer::{Explorer, FoundTable},
+    files::OpenFolder,
     icons, keys,
     query::{
         BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, RunQuery, SaveQuery, SaveQueryAs,
     },
     theme::{UseDarkAppearance, UseLightAppearance, UseMonarch, UseMorpho, UseSystemAppearance},
-    workspace::{OpenSettings, ToggleResults, ToggleSidebar},
+    workspace::{
+        OpenSettings, ShowConnections, ShowFiles, ShowHistory, ToggleResults, ToggleSidebar,
+    },
 };
 
 /// The most tables shown at once. Typing more is faster than scrolling further.
@@ -57,6 +60,10 @@ fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
     vec![
         ("New Query", Box::new(NewQuery)),
         ("Open File…", Box::new(OpenFile)),
+        ("Open Folder…", Box::new(OpenFolder)),
+        ("Show Connections", Box::new(ShowConnections)),
+        ("Show Files", Box::new(ShowFiles)),
+        ("Show History", Box::new(ShowHistory)),
         ("Save", Box::new(SaveQuery)),
         ("Save As…", Box::new(SaveQueryAs)),
         ("Close Query", Box::new(CloseQuery)),

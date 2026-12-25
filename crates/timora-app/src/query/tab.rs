@@ -1,9 +1,9 @@
 //! One query: its text, the session it runs on and its output.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -30,10 +30,11 @@ use super::{
     export_all::{FullExport, Sent},
     highlight,
     kind::Kind,
-    output::{ExportAll, Output, Phase},
+    output::{ExportAll, Output, Phase, ShowJson},
 };
 use crate::{
     connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection},
+    history::PastQuery,
     icons,
 };
 
@@ -60,8 +61,18 @@ pub struct QueryTab {
     pub(super) export: Option<FullExport>,
     pub(super) notice: Option<Notice>,
     hides_results: bool,
-    _changes: [Subscription; 3],
+    _changes: [Subscription; 4],
 }
+
+/// What concerns more than the tab.
+pub enum TabEvent {
+    /// A query starts.
+    Ran(PastQuery),
+    /// The user wants to see this JSON in another tab.
+    ShowJson(String),
+}
+
+impl EventEmitter<TabEvent> for QueryTab {}
 
 /// Where the query runs.
 #[derive(Clone)]
@@ -179,6 +190,13 @@ impl QueryTab {
             let ExportAll(what) = event;
             this.export_all(what.clone(), window, cx);
         });
+        let show_json = cx.subscribe(&output, |this, _, ShowJson(json), cx| match json {
+            Ok(json) => cx.emit(TabEvent::ShowJson(json.clone())),
+            Err(why) => {
+                this.notice = Some(Notice::Hint(why.clone()));
+                cx.notify();
+            }
+        });
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
         let highlighting = {
             let connections = connections.read(cx);
@@ -215,7 +233,7 @@ impl QueryTab {
             export: None,
             notice: None,
             hides_results: false,
-            _changes: [export_all, follow, typing],
+            _changes: [export_all, show_json, follow, typing],
             connections,
         };
         // The other tab may still use details from before a change.
@@ -243,6 +261,33 @@ impl QueryTab {
         self.run(window, cx);
     }
 
+    /// Shows a query that ran before. It does not run: it could change data.
+    pub fn show_query(&mut self, query: PastQuery, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_connection();
+        self.notice = None;
+        match self.saved(query.connection, cx) {
+            Some(connection) => {
+                let database = query.database.map(SharedString::from);
+                self.target = Some(Target {
+                    connection,
+                    database,
+                });
+            }
+            None => {
+                self.notice = Some(Notice::Hint(
+                    "The connection of this query was deleted. Choose another one to run it."
+                        .into(),
+                ));
+            }
+        }
+        self.set_text(query.text, window, cx);
+        self.document.has_run();
+        self.document
+            .is_copy_of(self.editor.read(cx).text().clone());
+        self.set_kind(Kind::of_database(query.kind), cx);
+        cx.notify();
+    }
+
     /// Only for a tab where nothing runs.
     pub(super) fn leave_connection(&mut self) {
         self.link = None;
@@ -267,6 +312,18 @@ impl QueryTab {
             Some((word, number)) => format!("{word} {number}").into(),
             None => self.document.kind.untitled().into(),
         })
+    }
+
+    /// Whether it has this query, on the same connection and database.
+    pub fn shows(&self, query: &PastQuery, cx: &App) -> bool {
+        let text = self.editor.read(cx).text();
+        let same_place = |target: &Target| {
+            target.connection.id == query.connection
+                && target.database.as_deref() == query.database.as_deref()
+        };
+        self.target.as_ref().is_some_and(same_place)
+            && text.len() == query.text.len()
+            && *text == query.text.as_str()
     }
 
     pub fn has_file(&self) -> bool {
@@ -374,6 +431,14 @@ impl QueryTab {
             return;
         }
 
+        if let Some(target) = &self.target {
+            let database = target.database.as_ref().map(ToString::to_string);
+            cx.emit(TabEvent::Ran(PastQuery::new(
+                text.clone(),
+                &target.connection,
+                database,
+            )));
+        }
         self.document.has_run();
         // What it says could be an error.
         self.hides_results = false;
