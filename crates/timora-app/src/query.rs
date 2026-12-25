@@ -1,136 +1,158 @@
+//! Open queries, in tabs.
+
+mod output;
+mod result;
+mod tab;
+
 use gpui_kit::{
-    AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, actions,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        input::{Editor, EditorState},
-        resizable::{resizable_panel, v_resizable},
+        spinner::Spinner,
         tab::{Tab, TabBar},
         v_flex,
     },
-    div, px, relative,
+    div,
+    prelude::FluentBuilder as _,
 };
 
-actions!(query, [NewQuery, CloseQuery]);
+use crate::connections::{ConnectionId, Connections};
 
-/// Open queries: a tab bar, the active editor and its output.
+use tab::QueryTab;
+
+actions!(query, [NewQuery, CloseQuery, RunQuery, CancelQuery]);
+
+/// Open queries: a tab bar and the active one.
 ///
 /// There is always at least one tab, so `active` is always a valid index.
 pub struct QueryPane {
-    tabs: Vec<QueryTab>,
+    connections: Entity<Connections>,
+    tabs: Vec<OpenTab>,
     active: usize,
     opened: usize,
-    output: Output,
 }
 
-struct QueryTab {
-    /// Never reused, so it identifies the tab after others are closed.
-    number: usize,
-    editor: Entity<EditorState>,
-}
-
-impl QueryTab {
-    fn title(&self) -> SharedString {
-        format!("Query {}", self.number).into()
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Output {
-    Results,
-    Messages,
-}
-
-impl Output {
-    const ALL: [Self; 2] = [Self::Results, Self::Messages];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Results => "Results",
-            Self::Messages => "Messages",
-        }
-    }
-
-    fn placeholder(self) -> &'static str {
-        match self {
-            Self::Results => "Run a query to see its results.",
-            Self::Messages => "Server messages will appear here.",
-        }
-    }
+struct OpenTab {
+    view: Entity<QueryTab>,
+    /// The tab bar shows which queries run.
+    _changes: Subscription,
 }
 
 impl QueryPane {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        connections: Entity<Connections>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut pane = Self {
+            connections,
             tabs: Vec::new(),
             active: 0,
             opened: 0,
-            output: Output::Results,
         };
         pane.open(window, cx);
         pane
     }
 
-    /// Opens an empty query in a new tab and focuses it.
+    /// Opens an empty query in a new tab and focuses it. It uses the connection
+    /// of the active one.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.opened += 1;
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("sql")
-                .line_number(true)
-        });
-        self.tabs.push(QueryTab {
-            number: self.opened,
-            editor,
+        let (number, connections) = (self.opened, self.connections.clone());
+        let from = self.tabs.get(self.active).map(|tab| tab.view.clone());
+        let view = cx.new(|cx| QueryTab::new(number, from.as_ref(), connections, window, cx));
+        self.tabs.push(OpenTab {
+            _changes: cx.observe(&view, |_, _, cx| cx.notify()),
+            view,
         });
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(self.tabs[self.active].number, window, cx);
+        let number = self.active().read(cx).number();
+        self.close(number, window, cx);
     }
 
+    pub fn run_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active()
+            .clone()
+            .update(cx, |tab, cx| tab.run(window, cx));
+    }
+
+    pub fn cancel_active(&mut self, cx: &mut Context<Self>) {
+        self.active().clone().update(cx, |tab, cx| tab.cancel(cx));
+    }
+
+    /// The connections the queries have open sessions on.
+    pub fn connected(&self, cx: &gpui_kit::App) -> Vec<ConnectionId> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.view.read(cx).connected())
+            .collect()
+    }
+
+    fn active(&self) -> &Entity<QueryTab> {
+        &self.tabs[self.active].view
+    }
+
+    /// Closes a tab, which also cancels its query and closes its session.
     fn close(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.number == number) else {
+        let mut tabs = self.tabs.iter();
+        let Some(index) = tabs.position(|tab| tab.view.read(cx).number() == number) else {
             return;
         };
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
+        if self.tabs.len() == 1 {
+            // The new one takes over the connection of the closed one.
             self.open(window, cx);
-            return;
         }
+        self.tabs.remove(index);
         let active = active_after_close(self.active, index, self.tabs.len());
         self.activate(active, window, cx);
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        self.tabs[index].editor.focus_handle(cx).focus(window, cx);
+        self.active()
+            .clone()
+            .update(cx, |tab, cx| tab.focus(window, cx));
         cx.notify();
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let tab = tab.view.read(cx);
+                (tab.number(), tab.title(), tab.is_running())
+            })
+            .collect();
         TabBar::new("query-tabs")
             .selected_index(self.active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.activate(*index, window, cx);
             }))
-            .children(self.tabs.iter().map(|tab| {
-                let number = tab.number;
-                Tab::new().label(tab.title()).suffix(
-                    Button::new(("close-query", number))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .accessibility_label(format!("Close {}", tab.title()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close(number, window, cx);
-                        })),
-                )
+            .children(tabs.into_iter().map(|(number, title, running)| {
+                let close = format!("Close {title}");
+                Tab::new()
+                    .label(title)
+                    .when(running, |tab| {
+                        tab.prefix(div().pl_2().child(Spinner::new().xsmall()))
+                    })
+                    .suffix(
+                        Button::new(("close-query", number))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .accessibility_label(close)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(number, window, cx);
+                            })),
+                    )
             }))
             .suffix(
                 Button::new("new-query")
@@ -142,90 +164,15 @@ impl QueryPane {
                     .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
             )
     }
-
-    /// Run and Cancel stay disabled until queries can run (phase 1).
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .h_9()
-            .px_2()
-            .gap_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("run-query")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Play)
-                    .label("Run")
-                    .disabled(true),
-            )
-            .child(
-                Button::new("cancel-query")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Square)
-                    .label("Cancel")
-                    .disabled(true),
-            )
-    }
-
-    fn render_output(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = Output::ALL.iter().position(|tab| *tab == self.output);
-        v_flex()
-            .size_full()
-            .child(
-                TabBar::new("output-tabs")
-                    .underline()
-                    .small()
-                    .px_2()
-                    .selected_index(selected.unwrap_or_default())
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        this.output = Output::ALL[*index];
-                        cx.notify();
-                    }))
-                    .children(Output::ALL.map(|tab| Tab::new().label(tab.title()))),
-            )
-            .child(
-                div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.output.placeholder()),
-            )
-    }
 }
 
 impl Render for QueryPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = &self.tabs[self.active];
         v_flex()
             .size_full()
             .min_w_0()
             .child(self.render_tabs(cx))
-            .child(self.render_toolbar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("query-panels")
-                        .child(
-                            resizable_panel().size_range(px(80.)..px(4000.)).child(
-                                Editor::new(&tab.editor)
-                                    .aria_label(tab.title())
-                                    .bordered(false)
-                                    .p_0()
-                                    .h(relative(1.))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_size(cx.theme().mono_font_size),
-                            ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(240.))
-                                .size_range(px(80.)..px(4000.))
-                                .child(self.render_output(cx)),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(self.active().clone()))
     }
 }
 

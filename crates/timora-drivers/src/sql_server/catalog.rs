@@ -6,6 +6,12 @@ use timora_core::{DriverError, ErrorKind, Row, RowCount, Scope, Table, TableRowC
 pub(super) const DATABASES: &str = "SELECT name FROM sys.databases \
     WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name";
 
+pub(super) const CURRENT_DATABASE: &str = "SELECT DB_NAME()";
+
+pub(super) fn use_database(name: &str) -> String {
+    format!("USE {}", identifier(name))
+}
+
 /// Leaves out the schemas every database has and hardly anyone uses: those of
 /// the fixed roles (from id 16384), the system's, and an empty `guest`.
 pub(super) fn schemas(database: &str) -> String {

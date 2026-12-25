@@ -6,7 +6,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::{
     Capabilities, Column, DatabaseKind, Document, MESSAGE_LIMIT, MessageKind, QueryLanguage,
-    ServerMessage, Value,
+    RESULT_LIMIT, ServerMessage, Value,
 };
 
 /// A database without schemas or estimates. The query text picks what it does.
@@ -21,6 +21,7 @@ struct FakeDriver {
 
 struct FakeConnection {
     open: bool,
+    database: String,
     produced: Arc<AtomicU64>,
     stopped: Arc<Mutex<Vec<String>>>,
 }
@@ -45,6 +46,7 @@ impl Driver for FakeDriver {
         }
         Ok(Box::new(FakeConnection {
             open: true,
+            database: "main".into(),
             produced: Arc::clone(&self.produced),
             stopped: Arc::clone(&self.stopped),
         }))
@@ -55,6 +57,15 @@ impl Driver for FakeDriver {
 impl Connection for FakeConnection {
     fn is_open(&self) -> bool {
         self.open
+    }
+
+    fn current_database(&self) -> Option<&str> {
+        Some(&self.database)
+    }
+
+    async fn use_database(&mut self, name: &str, _: &CancellationToken) -> Result<(), DriverError> {
+        self.database = name.into();
+        Ok(())
     }
 
     async fn list_databases(&mut self, _: &CancellationToken) -> Result<Vec<String>, DriverError> {
@@ -82,6 +93,17 @@ impl Connection for FakeConnection {
                     output.row(vec![Value::Int(index)]).await?;
                     self.produced.fetch_add(1, Ordering::Relaxed);
                 }
+                Ok(())
+            }
+            Some(("tables", count)) => {
+                for index in 0..count.parse().unwrap() {
+                    output.start_table(vec![column()]).await?;
+                    output.row(vec![Value::Int(index)]).await?;
+                }
+                Ok(())
+            }
+            Some(("use", name)) => {
+                self.database = name.into();
                 Ok(())
             }
             Some(("documents", count)) => {
@@ -163,6 +185,7 @@ async fn finish(
         assert_eq!(event.request, request.id());
         match event.kind {
             EventKind::Query(event) => output.push(event),
+            EventKind::DatabaseChanged(_) => {}
             EventKind::Finished(result) => return (output, result),
         }
     }
@@ -236,6 +259,57 @@ async fn endless_messages_are_cut_off() {
 
     assert_eq!(output.len(), MESSAGE_LIMIT + 1);
     assert_eq!(output.last(), Some(&QueryEvent::MessageLimitReached));
+}
+
+#[tokio::test]
+async fn endless_results_are_cut_off() {
+    let runtime = DriverRuntime::new().unwrap();
+    let (session, mut events) = open(&runtime, FakeDriver::default()).await;
+
+    let request = session.run_query(QueryRequest::new("tables 500"));
+    let (output, _) = finish(&mut events, &request).await;
+
+    let count = |wanted: fn(&QueryEvent) -> bool| output.iter().filter(|e| wanted(e)).count();
+    assert_eq!(
+        count(|event| matches!(event, QueryEvent::TableStarted(_))),
+        RESULT_LIMIT
+    );
+    assert_eq!(
+        count(|event| matches!(event, QueryEvent::Rows(_))),
+        RESULT_LIMIT
+    );
+    assert_eq!(output.last(), Some(&QueryEvent::ResultLimitReached));
+}
+
+#[tokio::test]
+async fn a_change_of_the_database_is_reported_once() {
+    let runtime = DriverRuntime::new().unwrap();
+    let (session, connect, mut events) = runtime.open(Arc::new(FakeDriver::default()), options());
+    let requests = [
+        connect,
+        session.run_query(QueryRequest::new("rows 1")),
+        session.run_query(QueryRequest::new("use other")),
+        session.use_database("third"),
+        session.list_databases(),
+    ];
+
+    let mut changes = Vec::new();
+    while let Some(event) = next(&mut events).await {
+        match event.kind {
+            EventKind::DatabaseChanged(name) => changes.push((event.request, name)),
+            EventKind::Finished(_) if event.request == requests[4].id() => break,
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        changes,
+        [
+            (requests[0].id(), "main".to_owned()),
+            (requests[2].id(), "other".to_owned()),
+            (requests[3].id(), "third".to_owned()),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -51,8 +51,9 @@ impl Driver for SqlServer {
         options: &ConnectionOptions,
     ) -> Result<Box<dyn Connection>, DriverError> {
         match timeout(CONNECT_TIMEOUT, connect(options)).await {
-            Ok(Ok(client)) => Ok(Box::new(SqlServerConnection {
+            Ok(Ok((client, database))) => Ok(Box::new(SqlServerConnection {
                 client: Some(client),
+                database,
                 checks: 0,
             })),
             Ok(Err(error)) => Err(connect_error(error, options)),
@@ -71,10 +72,19 @@ impl Driver for SqlServer {
 
 type SqlClient = Client<Compat<TcpStream>>;
 
-async fn connect(options: &ConnectionOptions) -> tiberius::Result<SqlClient> {
+/// Connects and returns the database the server chose.
+async fn connect(options: &ConnectionOptions) -> tiberius::Result<(SqlClient, Option<String>)> {
     let tcp = TcpStream::connect((options.host.as_str(), options.port)).await?;
     tcp.set_nodelay(true)?;
-    Client::connect(config(options), tcp.compat_write()).await
+    let mut client = Client::connect(config(options), tcp.compat_write()).await?;
+    let answer = client.simple_query(catalog::CURRENT_DATABASE).await?;
+    let database = answer.into_row().await?.and_then(|row| text(&row, 0));
+    Ok((client, database))
+}
+
+fn text(row: &tiberius::Row, index: usize) -> Option<String> {
+    let text = row.try_get::<&str, _>(index).ok().flatten()?;
+    Some(text.to_owned())
 }
 
 fn config(options: &ConnectionOptions) -> Config {
@@ -103,6 +113,7 @@ struct SqlServerConnection {
     /// Taken out while a request runs and put back only when the connection is
     /// in a known state, so a failure in between closes it.
     client: Option<SqlClient>,
+    database: Option<String>,
     /// Numbers the checks after a cancelled request.
     checks: u64,
 }
@@ -111,6 +122,19 @@ struct SqlServerConnection {
 impl Connection for SqlServerConnection {
     fn is_open(&self) -> bool {
         self.client.is_some()
+    }
+
+    fn current_database(&self) -> Option<&str> {
+        self.database.as_deref()
+    }
+
+    async fn use_database(
+        &mut self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), DriverError> {
+        self.fetch(&catalog::use_database(name), cancel).await?;
+        Ok(())
     }
 
     async fn list_databases(
@@ -180,7 +204,10 @@ impl SqlServerConnection {
             .client
             .take()
             .ok_or_else(DriverError::connection_lost)?;
-        match read_response(&mut client, sql, &mut target, cancel).await {
+        let messages = Messages::new(self.database.take());
+        let end = read_response(&mut client, sql, &mut target, &messages, cancel).await;
+        self.database = messages.database();
+        match end {
             End::Complete(result) => {
                 self.client = Some(client);
                 result
@@ -189,8 +216,9 @@ impl SqlServerConnection {
             End::Interrupted => {
                 self.checks += 1;
                 let stopped = timeout(CANCEL_TIMEOUT, stop_request(&mut client, self.checks)).await;
-                if stopped == Ok(true) {
+                if let Ok(Some(database)) = stopped {
                     self.client = Some(client);
+                    self.database = Some(database);
                 }
                 // Otherwise the client is dropped here. That ends the session
                 // on the server, and with it whatever was still running.
@@ -239,9 +267,10 @@ async fn read_response(
     client: &mut SqlClient,
     sql: &str,
     target: &mut Target<'_>,
+    messages: &Messages,
     cancel: &CancellationToken,
 ) -> End {
-    match try_read_response(client, sql, target, cancel).await {
+    match try_read_response(client, sql, target, messages, cancel).await {
         Ok(()) => End::Complete(Ok(())),
         Err(end) => end,
     }
@@ -251,10 +280,9 @@ async fn try_read_response(
     client: &mut SqlClient,
     sql: &str,
     target: &mut Target<'_>,
+    messages: &Messages,
     cancel: &CancellationToken,
 ) -> Result<(), End> {
-    let messages = Messages::default();
-
     // This waits for the first result, so a query that only prints never gets
     // past it until it is done.
     let starting = client
@@ -265,11 +293,11 @@ async fn try_read_response(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(End::Interrupted),
-            () = messages.arrived() => target.messages(&messages).await?,
+            () = messages.arrived() => target.messages(messages).await?,
             started = &mut starting => break started,
         }
     };
-    target.messages(&messages).await?;
+    target.messages(messages).await?;
     let mut stream = started?;
 
     loop {
@@ -277,7 +305,7 @@ async fn try_read_response(
             biased;
             () = cancel.cancelled() => return Err(End::Interrupted),
             () = messages.arrived() => {
-                target.messages(&messages).await?;
+                target.messages(messages).await?;
                 continue;
             }
             () = target.batch_due() => {
@@ -287,7 +315,7 @@ async fn try_read_response(
             item = stream.next().with_subscriber(messages.subscriber()) => item,
         };
         // They came before the item.
-        target.messages(&messages).await?;
+        target.messages(messages).await?;
         match item.transpose()? {
             Some(QueryItem::Metadata(metadata)) => target.start(metadata.columns()).await?,
             Some(QueryItem::Row(row)) => target.row(row).await?,
@@ -297,22 +325,22 @@ async fn try_read_response(
 }
 
 /// Tells the server to stop the current request and waits until it has. Returns
-/// whether the connection can be used again.
-async fn stop_request(client: &mut SqlClient, check: u64) -> bool {
+/// the current database if the connection can be used again.
+async fn stop_request(client: &mut SqlClient, check: u64) -> Option<String> {
     // Sends an attention signal, SQL Server's own way to cancel.
-    if client.cancel_query().await.is_err() {
-        return false;
-    }
+    client.cancel_query().await.ok()?;
     // A leftover of the old response would be shown as the result of the next
     // query. The right answer to a new question proves that there is none.
     let expected = check.to_string();
-    let Ok(stream) = client.simple_query(format!("SELECT '{expected}'")).await else {
-        return false;
-    };
-    match stream.into_row().await {
-        Ok(Some(row)) => matches!(row.try_get::<&str, _>(0), Ok(Some(text)) if text == expected),
-        _ => false,
+    let answer = client
+        .simple_query(format!("SELECT '{expected}', DB_NAME()"))
+        .await
+        .ok()?;
+    let row = answer.into_row().await.ok()??;
+    if text(&row, 0)? != expected {
+        return None;
     }
+    text(&row, 1)
 }
 
 /// Where a response goes.

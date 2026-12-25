@@ -1,0 +1,723 @@
+//! One query: its text, the session it runs on and its output.
+
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _,
+        alert::Alert,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Editor, EditorState},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        resizable::{resizable_panel, v_resizable},
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, relative,
+};
+use timora_core::{
+    Answer, DriverError, ErrorKind, Event, EventKind, QueryRequest, RequestHandle, Session,
+};
+
+use super::{
+    CancelQuery, RunQuery,
+    output::{Output, Phase},
+};
+use crate::connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection};
+
+pub struct QueryTab {
+    /// Never reused, so it identifies the tab after others are closed.
+    number: usize,
+    editor: Entity<EditorState>,
+    output: Entity<Output>,
+    connections: Entity<Connections>,
+    target: Option<Target>,
+    /// The databases of the server, once they are known.
+    databases: Vec<SharedString>,
+    /// Open from the first run, or from choosing a connection, until the tab
+    /// closes. Temporary tables and transactions live as long.
+    link: Option<Link>,
+    run: Option<Run>,
+    notice: Option<Notice>,
+    _changes: Subscription,
+}
+
+/// Where the query runs.
+#[derive(Clone)]
+struct Target {
+    connection: ConnectionId,
+    name: SharedString,
+    /// `None` until the server has said which one it uses.
+    database: Option<SharedString>,
+}
+
+/// The session of a tab, or the attempt to open one. Dropping it closes the
+/// connection and drops every late answer.
+struct Link {
+    /// `None` while the password is being read.
+    session: Option<Session>,
+    connecting: Option<RequestHandle>,
+    connected: bool,
+    listing: Option<RequestHandle>,
+    /// The change to another database. No query may start before it is done.
+    switching: Option<RequestHandle>,
+    /// It replaces a session that ended.
+    replaces: bool,
+    /// A query has been sent on it.
+    used: bool,
+    _events: Task<()>,
+}
+
+struct Run {
+    text: String,
+    /// Lines of the editor above `text`.
+    lines_above: u32,
+    /// `None` until there is a session.
+    request: Option<RequestHandle>,
+    cancelling: bool,
+}
+
+const SESSION_GONE: &str =
+    "The last session was lost. Its temporary tables and open transactions are gone.";
+
+/// Something about the session or the choice, not about the result of a run.
+enum Notice {
+    Hint(&'static str),
+    /// The session ended and its state is gone.
+    Reset(&'static str),
+    Problem(Problem),
+}
+
+impl QueryTab {
+    /// `from` is the tab whose connection and database this one takes over. It
+    /// gets a session of its own when it is needed.
+    pub fn new(
+        number: usize,
+        from: Option<&Entity<Self>>,
+        connections: Entity<Connections>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (target, databases) = from
+            .map(|tab| tab.read(cx))
+            .map(|tab| (tab.target.clone(), tab.databases.clone()))
+            .unwrap_or_default();
+        Self {
+            number,
+            editor: cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("sql")
+                    .line_number(true)
+            }),
+            output: cx.new(|_| Output::new()),
+            target,
+            databases,
+            link: None,
+            run: None,
+            notice: None,
+            _changes: cx.observe(&connections, |this, _, cx| this.follow_connections(cx)),
+            connections,
+        }
+    }
+
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    pub fn title(&self) -> SharedString {
+        format!("Query {}", self.number).into()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// The connection it has an open session on.
+    pub fn connected(&self) -> Option<ConnectionId> {
+        let open = self.link.as_ref().is_some_and(|link| link.connected);
+        self.target
+            .as_ref()
+            .filter(|_| open)
+            .map(|target| target.connection)
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.focus_handle(cx).focus(window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn text(&self, cx: &App) -> SharedString {
+        self.editor.read(cx).value()
+    }
+
+    /// Runs the selected text, or all of it if nothing is selected.
+    pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let switching = |link: &Link| link.switching.is_some();
+        if self.run.is_some() || self.link.as_ref().is_some_and(switching) {
+            return;
+        }
+        let (text, lines_above) = self.text_to_run(cx);
+        let hint = match &self.target {
+            None => Some("Choose a connection to run this query on."),
+            Some(_) if text.trim().is_empty() => Some("There is no query to run."),
+            Some(_) => None,
+        };
+        if let Some(hint) = hint {
+            self.notice = Some(Notice::Hint(hint));
+            cx.notify();
+            return;
+        }
+
+        let connected = self.link.as_ref().is_some_and(|link| link.connected);
+        // While a lost session is being replaced, the user must still see that.
+        if connected || self.link.is_none() {
+            self.notice = None;
+        }
+        self.output.update(cx, |output, cx| {
+            let phase = match connected {
+                true => Phase::Running,
+                false => Phase::Connecting,
+            };
+            output.start(phase, cx);
+        });
+        self.run = Some(Run {
+            text,
+            lines_above,
+            request: None,
+            cancelling: false,
+        });
+        if self.link.is_none() {
+            self.connect(false, window, cx);
+        } else {
+            self.send();
+        }
+        cx.notify();
+    }
+
+    /// Asks the server to stop. The run ends when it confirms.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let connected = self.link.as_ref().is_some_and(|link| link.connected);
+        match &run.request {
+            Some(request) if connected => {
+                request.cancel();
+                run.cancelling = true;
+                self.output
+                    .update(cx, |output, cx| output.set_phase(Phase::Cancelling, cx));
+            }
+            // The server has not seen the query, so there is nothing to wait for.
+            _ => {
+                if self.link.take().is_some_and(|link| link.replaces) {
+                    self.notice = Some(Notice::Reset(SESSION_GONE));
+                }
+                self.finish(Err(DriverError::cancelled()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn text_to_run(&self, cx: &App) -> (String, u32) {
+        let editor = self.editor.read(cx);
+        let text = editor.value();
+        let selection = editor.selected_range();
+        match text.get(selection.clone()) {
+            Some(selected) if !selected.is_empty() => {
+                let above = text.get(..selection.start).unwrap_or_default();
+                let lines = above.matches('\n').count();
+                (selected.to_owned(), u32::try_from(lines).unwrap_or(0))
+            }
+            _ => (text.to_string(), 0),
+        }
+    }
+
+    fn saved(&self, id: ConnectionId, cx: &App) -> Option<SavedConnection> {
+        let connections = self.connections.read(cx).list()?;
+        connections
+            .iter()
+            .find(|connection| connection.id == id)
+            .cloned()
+    }
+
+    /// Stops using a connection that was deleted.
+    fn follow_connections(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else {
+            return;
+        };
+        let deleted = self
+            .connections
+            .read(cx)
+            .list()
+            .is_some_and(|list| list.iter().all(|saved| saved.id != target.connection));
+        if !deleted {
+            return;
+        }
+        let text = "The connection was deleted.";
+        self.link = None;
+        self.target = None;
+        self.databases.clear();
+        self.notice = Some(Notice::Hint(text));
+        if self.run.is_some() {
+            self.finish(Err(DriverError::new(ErrorKind::Cancelled, text)), cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_connection(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
+        let same = |target: &Target| target.connection == id;
+        if self.run.is_some() || self.link.is_some() && self.target.as_ref().is_some_and(same) {
+            return;
+        }
+        let Some(saved) = self.saved(id, cx) else {
+            return;
+        };
+        self.target = Some(Target {
+            connection: id,
+            name: saved.name.into(),
+            database: saved.database.map(SharedString::from),
+        });
+        self.databases.clear();
+        self.notice = None;
+        // Now rather than at the first run, to offer the databases.
+        self.connect(false, window, cx);
+    }
+
+    fn choose_database(&mut self, name: &SharedString, cx: &mut Context<Self>) {
+        let Some(target) = &mut self.target else {
+            return;
+        };
+        if self.run.is_some() || target.database.as_ref() == Some(name) {
+            return;
+        }
+        self.notice = None;
+        match &mut self.link {
+            None => target.database = Some(name.clone()),
+            // The server confirms it with an event.
+            Some(link) => {
+                if let Some(session) = &link.session {
+                    link.switching = Some(session.use_database(name.to_string()));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn connect(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else {
+            return;
+        };
+        let Some(mut saved) = self.saved(target.connection, cx) else {
+            return;
+        };
+        saved.database = target.database.as_ref().map(ToString::to_string);
+        let opening = self
+            .connections
+            .update(cx, |connections, cx| connections.open(&saved, cx));
+        let events = cx.spawn_in(window, async move |this, cx| {
+            let mut events = match opening.await {
+                Ok((session, connecting, events)) => {
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(link) = &mut this.link {
+                            link.session = Some(session);
+                            link.connecting = Some(connecting);
+                        }
+                        this.send();
+                    });
+                    events
+                }
+                Err(problem) => {
+                    let _ = this.update(cx, |this, cx| this.fail_to_connect(problem, None, cx));
+                    return;
+                }
+            };
+            while let Some(event) = events.recv().await {
+                let received =
+                    this.update_in(cx, |this, window, cx| this.receive(event, window, cx));
+                if received.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| this.replace_session(window, cx));
+        });
+        self.link = Some(Link {
+            session: None,
+            connecting: None,
+            connected: false,
+            listing: None,
+            switching: None,
+            replaces,
+            used: false,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Sends the query that is waiting, if there is a session for it.
+    fn send(&mut self) {
+        let (Some(run), Some(link)) = (&mut self.run, &mut self.link) else {
+            return;
+        };
+        if let Some(session) = &link.session
+            && run.request.is_none()
+        {
+            // The list of databases can wait. It is asked for again later.
+            link.listing = None;
+            link.used = true;
+            run.request = Some(session.run_query(QueryRequest::new(run.text.clone())));
+        }
+    }
+
+    fn receive(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let answers = |request: &mut RequestHandle| request.id() == event.request;
+        let result = match event.kind {
+            EventKind::DatabaseChanged(name) => {
+                if let Some(target) = &mut self.target {
+                    target.database = Some(name.into());
+                }
+                cx.notify();
+                return;
+            }
+            EventKind::Query(query) => {
+                let run = self.run.as_mut().and_then(|run| run.request.as_mut());
+                if run.is_some_and(answers) {
+                    self.output
+                        .update(cx, |output, cx| output.receive(query, window, cx));
+                }
+                return;
+            }
+            EventKind::Finished(result) => result,
+        };
+
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        if link.connecting.take_if(answers).is_some() {
+            match result {
+                Ok(_) => {
+                    link.connected = true;
+                    if link.replaces {
+                        self.notice = Some(Notice::Reset(
+                            "The connection was lost and opened again. Temporary tables and open \
+                             transactions are gone.",
+                        ));
+                    }
+                    if self.run.is_some() {
+                        self.output
+                            .update(cx, |output, cx| output.set_phase(Phase::Running, cx));
+                    }
+                }
+                Err(error) => {
+                    self.fail_to_connect(Problem::from(&error), Some(error), cx);
+                    return;
+                }
+            }
+        } else if link.switching.take_if(answers).is_some() {
+            if let Err(error) = result {
+                self.notice = Some(Notice::Problem(Problem {
+                    title: "Couldn’t change the database",
+                    message: error.message.into(),
+                }));
+            }
+        } else if link.listing.take_if(answers).is_some() {
+            // Without a list the current database is still shown, and the menu
+            // offers to try again.
+            if let Ok(Answer::Databases(names)) = result {
+                self.databases = names.into_iter().map(SharedString::from).collect();
+            }
+            cx.notify();
+            return;
+        } else if let Some(run) = &mut self.run
+            && run.request.as_mut().is_some_and(answers)
+        {
+            let lines_above = run.lines_above;
+            let result = result.map(|_| ()).map_err(|error| DriverError {
+                // The server counts from the start of what it was sent.
+                line: error.line.map(|line| line + lines_above),
+                ..error
+            });
+            self.finish(result, cx);
+        }
+        self.list_databases();
+        cx.notify();
+    }
+
+    fn list_databases(&mut self) {
+        if let Some(link) = &mut self.link
+            && let Some(session) = &link.session
+            && link.connected
+            && link.listing.is_none()
+            && self.run.is_none()
+            && self.databases.is_empty()
+        {
+            link.listing = Some(session.list_databases());
+        }
+    }
+
+    fn finish(&mut self, result: Result<(), DriverError>, cx: &mut Context<Self>) {
+        self.run = None;
+        self.output
+            .update(cx, |output, cx| output.finish(result, cx));
+    }
+
+    /// `error` is missing when the driver was never asked.
+    fn fail_to_connect(
+        &mut self,
+        mut problem: Problem,
+        error: Option<DriverError>,
+        cx: &mut Context<Self>,
+    ) {
+        let replaces = self.link.take().is_some_and(|link| link.replaces);
+        if self.run.is_some() {
+            let error =
+                error.unwrap_or_else(|| DriverError::new(ErrorKind::Connect, &*problem.message));
+            self.finish(Err(error), cx);
+        }
+        // This takes the place of the notice about the lost session.
+        if replaces {
+            problem.message = format!("{} {SESSION_GONE}", problem.message).into();
+        }
+        self.notice = Some(Notice::Problem(problem));
+        cx.notify();
+    }
+
+    /// Opens a new session after the last one ended. Nothing runs on it by
+    /// itself: the user has to know first that the old state is gone.
+    fn replace_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(link) = self.link.take() else {
+            return;
+        };
+        if self.run.is_some() {
+            self.finish(Err(DriverError::connection_lost()), cx);
+        }
+        // A server that ends every session must not be asked for ever.
+        if link.replaces && !link.used {
+            self.notice = Some(Notice::Problem(Problem::from(
+                &DriverError::connection_lost(),
+            )));
+            cx.notify();
+            return;
+        }
+        self.notice = Some(Notice::Reset(
+            "The connection was lost. Temporary tables and open transactions are gone. \
+             Connecting again.",
+        ));
+        self.connect(true, window, cx);
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cancelling = self.run.as_ref().is_some_and(|run| run.cancelling);
+        let switching = self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.switching.is_some());
+        h_flex()
+            .h_9()
+            .px_2()
+            .gap_1()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("run-query")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Play)
+                    .label("Run")
+                    .tooltip_with_action("Run the selection or everything", &RunQuery, None)
+                    .disabled(self.is_running() || switching)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+            )
+            .child(
+                Button::new("cancel-query")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Square)
+                    .label(match cancelling {
+                        true => "Cancelling",
+                        false => "Cancel",
+                    })
+                    .tooltip_with_action("Cancel the running query", &CancelQuery, None)
+                    .disabled(!self.is_running() || cancelling)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+            .child(div().w_px().h_4().mx_1().bg(cx.theme().border))
+            .child(self.render_connection_menu(cx))
+            .when_some(self.target.as_ref(), |this, target| {
+                this.child(self.render_database_menu(target, cx))
+            })
+    }
+
+    fn render_connection_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.target.as_ref().map(|target| target.name.clone());
+        let label = name.clone().unwrap_or_else(|| "Choose connection".into());
+        let tab = cx.weak_entity();
+        picker("choose-connection", "Connection", label)
+            .disabled(self.is_running())
+            .dropdown_menu(move |menu, _, cx| match tab.upgrade() {
+                Some(tab) => connection_menu(menu, &tab, cx),
+                None => menu,
+            })
+    }
+
+    fn render_database_menu(&self, target: &Target, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = target.database.clone();
+        let label = label.unwrap_or_else(|| "Default database".into());
+        let busy = |link: &Link| link.switching.is_some() || !link.connected;
+        let tab = cx.weak_entity();
+        picker("choose-database", "Database", label)
+            .disabled(self.is_running() || self.link.as_ref().is_some_and(busy))
+            .dropdown_menu(move |menu, _, cx| match tab.upgrade() {
+                Some(tab) => database_menu(menu, &tab, cx),
+                None => menu,
+            })
+    }
+
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (alert, label) = match self.notice.as_ref()? {
+            Notice::Hint(text) => (Alert::info("alert", *text), SharedString::from(*text)),
+            Notice::Reset(text) => (
+                Alert::warning("alert", *text).title("Session reset"),
+                "Session reset".into(),
+            ),
+            Notice::Problem(Problem { title, message }) => (
+                Alert::error("alert", message.clone()).title(*title),
+                (*title).into(),
+            ),
+        };
+        Some(
+            div()
+                .id("query-notice")
+                .role(gpui_kit::Role::Group)
+                .aria_label(label)
+                .test_support()
+                .flex_shrink_0()
+                .p_2()
+                .child(alert.on_close(cx.listener(|this, _, _, cx| {
+                    this.notice = None;
+                    cx.notify();
+                }))),
+        )
+    }
+}
+
+/// A button that shows a choice and opens a menu to change it.
+fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .min_w_0()
+        .max_w_64()
+        .accessibility_label(format!("{what}: {label}"))
+        .child(div().min_w_0().truncate().child(label))
+        .dropdown_caret(true)
+}
+
+fn connection_menu(menu: PopupMenu, tab: &Entity<QueryTab>, cx: &App) -> PopupMenu {
+    let this = tab.read(cx);
+    let current = this.target.as_ref().map(|target| target.connection);
+    let saved = this.connections.read(cx).list().unwrap_or_default();
+    let menu = saved.iter().fold(scrolling(menu), |menu, connection| {
+        let id = connection.id;
+        menu.item(choice(
+            tab.downgrade(),
+            connection.name.clone().into(),
+            current == Some(id),
+            move |tab, window, cx| tab.choose_connection(id, window, cx),
+        ))
+    });
+    menu.when(saved.is_empty(), |menu| {
+        menu.menu("Add Connection…", Box::new(AddConnection))
+    })
+}
+
+fn database_menu(menu: PopupMenu, tab: &Entity<QueryTab>, cx: &App) -> PopupMenu {
+    let this = tab.read(cx);
+    let current = this
+        .target
+        .as_ref()
+        .and_then(|target| target.database.as_ref());
+    if this.databases.is_empty() {
+        let label = match &this.link {
+            None => "Connect to list databases",
+            Some(link) if link.listing.is_some() => {
+                return menu.item(PopupMenuItem::new("Loading databases").disabled(true));
+            }
+            Some(_) => "Load databases again",
+        };
+        return menu.item(choice(
+            tab.downgrade(),
+            label.into(),
+            false,
+            |tab, window, cx| match tab.link {
+                None => tab.connect(false, window, cx),
+                Some(_) => tab.list_databases(),
+            },
+        ));
+    }
+    this.databases
+        .iter()
+        .fold(scrolling(menu), |menu, database| {
+            let name = database.clone();
+            menu.item(choice(
+                tab.downgrade(),
+                name.clone(),
+                current == Some(database),
+                move |tab, _, cx| tab.choose_database(&name, cx),
+            ))
+        })
+}
+
+fn scrolling(menu: PopupMenu) -> PopupMenu {
+    menu.scrollable(true).max_h(px(400.)).max_w(px(400.))
+}
+
+fn choice(
+    tab: WeakEntity<QueryTab>,
+    label: SharedString,
+    current: bool,
+    choose: impl Fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>) + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .checked(current)
+        .on_click(move |_, window, cx| {
+            // Fails only when the tab was closed.
+            let _ = tab.update(cx, |tab, cx| choose(tab, window, cx));
+        })
+}
+
+impl Render for QueryTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = Editor::new(&self.editor)
+            .aria_label(self.title())
+            .bordered(false)
+            .p_0()
+            .h(relative(1.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(cx.theme().mono_font_size);
+        v_flex()
+            .size_full()
+            .child(self.render_toolbar(cx))
+            .children(self.render_notice(cx))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_resizable("query-panels")
+                        .child(
+                            resizable_panel()
+                                .size_range(px(80.)..px(4000.))
+                                .child(div().size_full().child(editor)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(240.))
+                                .size_range(px(80.)..px(4000.))
+                                .child(self.output.clone()),
+                        ),
+                ),
+            )
+    }
+}

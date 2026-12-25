@@ -30,8 +30,11 @@ on a Mac and may push corrections, so read the recent commits before starting.
 
 - Take the next unchecked steps in `docs/roadmap.md`. Keep one pull request to
   one step, or a few small related ones.
-- Work on a branch and open a pull request. Do not push to `master`, and leave
-  merging to the owner.
+- Work on the shared branch `feature/v0.1`. Do not open a branch per task.
+  Never rewrite its history.
+- Changes reach `master` through a pull request from that branch. If one is
+  still open, add to it. Do not push to `master`, and leave merging to the owner.
+- After a merge, merge `origin/master` into the branch before continuing.
 - Never claim a check you could not run. List what still needs a Mac under
   "Check on macOS" in the pull request: the window, menus and the keychain.
 - Leave the repository ready for an agent with no memory of this session: what

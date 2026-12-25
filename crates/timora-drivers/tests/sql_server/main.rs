@@ -22,6 +22,8 @@ use tokio::time::timeout;
 struct Database {
     session: Session,
     events: Events,
+    /// The database reported last.
+    current: Option<String>,
     _runtime: DriverRuntime,
 }
 
@@ -38,6 +40,7 @@ impl Database {
         let mut database = Self {
             session,
             events,
+            current: None,
             _runtime: runtime,
         };
         database.finish(&connect).await.result?;
@@ -57,6 +60,7 @@ impl Database {
             assert_eq!(event.request, request.id());
             match event.kind {
                 EventKind::Query(event) => output.push(event),
+                EventKind::DatabaseChanged(name) => self.current = Some(name),
                 EventKind::Finished(result) => return Outcome { output, result },
             }
         }
@@ -244,6 +248,46 @@ async fn lists_databases_schemas_tables_and_estimates() {
     let request = database.session.list_schemas("missing");
     let outcome = database.finish(&request).await;
     assert_eq!(outcome.error().kind, ErrorKind::Server);
+}
+
+#[tokio::test]
+async fn the_current_database_is_known_and_can_be_changed() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    assert_eq!(database.current.as_deref(), Some("master"));
+    // A name that looks like the end of the server's own report.
+    database.rows("CREATE DATABASE [a' to 'b]").await;
+    database.rows("CREATE TABLE #kept (id int)").await;
+
+    let request = database.session.use_database("tempdb");
+    let result = database.finish(&request).await.result;
+    assert_eq!(result, Ok(Answer::DatabaseUsed));
+    assert_eq!(database.current.as_deref(), Some("tempdb"));
+    assert_eq!(database.number("SELECT COUNT(*) FROM #kept").await, 0);
+
+    // A query can do it too, also when it fails or is cancelled afterwards.
+    database.run("USE master; SELECT 1 / 0").await;
+    assert_eq!(database.current.as_deref(), Some("master"));
+    let query = "USE tempdb; WAITFOR DELAY '00:01:00'";
+    let request = database.session.run_query(QueryRequest::new(query));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    request.cancel();
+    assert_eq!(
+        database.finish(&request).await.error().kind,
+        ErrorKind::Cancelled
+    );
+    assert_eq!(database.current.as_deref(), Some("tempdb"));
+
+    let request = database.session.use_database("missing");
+    let outcome = database.finish(&request).await;
+    assert_eq!(outcome.error().kind, ErrorKind::Server);
+    assert_eq!(database.current.as_deref(), Some("tempdb"));
+
+    let request = database.session.use_database("a' to 'b");
+    database.finish(&request).await.result.unwrap();
+    assert_eq!(database.current.as_deref(), Some("a' to 'b"));
+    let name = "SELECT CASE DB_NAME() WHEN N'a'' to ''b' THEN 1 ELSE 0 END";
+    assert_eq!(database.number(name).await, 1);
 }
 
 #[tokio::test]

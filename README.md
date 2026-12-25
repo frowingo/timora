@@ -3,8 +3,8 @@
 A fast, simple desktop client for SQL and NoSQL databases. Built with Rust and
 [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-**Early development.** The window opens, but it cannot connect to a database
-yet. See the [roadmap](docs/roadmap.md).
+**Early development.** It connects to SQL Server, lists tables and runs queries.
+See the [roadmap](docs/roadmap.md).
 
 Planned for v0.1: SQL Server, PostgreSQL, MongoDB, MySQL and SQLite.
 

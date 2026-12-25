@@ -33,6 +33,23 @@ pub trait Connection: Send {
     /// Whether another request can be sent. This does not ask the server.
     fn is_open(&self) -> bool;
 
+    /// The database that queries run on, as far as the server has said. A query
+    /// can change it. This does not ask the server.
+    fn current_database(&self) -> Option<&str> {
+        None
+    }
+
+    /// Makes later queries run on another database and keeps the state of the
+    /// session, such as temporary tables. A database that cannot do this
+    /// returns the default, and the interface has to open another session.
+    async fn use_database(
+        &mut self,
+        _name: &str,
+        _cancel: &CancellationToken,
+    ) -> Result<(), DriverError> {
+        Err(DriverError::unsupported("changing the database"))
+    }
+
     /// The databases this user can open.
     async fn list_databases(
         &mut self,

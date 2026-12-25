@@ -106,17 +106,9 @@ impl Explorer {
         explorer
     }
 
-    /// The names of the connections that are open.
-    pub fn connected(&self, cx: &App) -> Vec<SharedString> {
-        let connections = self.connections.read(cx).list().unwrap_or_default();
-        connections
-            .iter()
-            .filter(|connection| {
-                self.catalog(connection.id)
-                    .is_some_and(|catalog| catalog.read(cx).is_connected())
-            })
-            .map(|connection| SharedString::from(&connection.name))
-            .collect()
+    pub fn is_connected(&self, id: ConnectionId, cx: &App) -> bool {
+        self.catalog(id)
+            .is_some_and(|catalog| catalog.read(cx).is_connected())
     }
 
     fn catalog(&self, connection: ConnectionId) -> Option<&Entity<Catalog>> {

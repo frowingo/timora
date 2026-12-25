@@ -106,6 +106,12 @@ impl Session {
         self.send(Command::RowCounts(scope))
     }
 
+    /// Runs the queries that follow on another database. The new one arrives as
+    /// [`EventKind::DatabaseChanged`].
+    pub fn use_database(&self, name: impl Into<String>) -> RequestHandle {
+        self.send(Command::UseDatabase(name.into()))
+    }
+
     pub fn run_query(&self, query: QueryRequest) -> RequestHandle {
         self.send(Command::Query(query))
     }
@@ -207,6 +213,9 @@ pub struct Event {
 pub enum EventKind {
     /// Part of the output of a running query.
     Query(QueryEvent),
+    /// Queries now run on this database. Comes after connecting and when it
+    /// changes, also when a query did that, such as `USE`.
+    DatabaseChanged(String),
     /// The last event of a request.
     Finished(Result<Answer, DriverError>),
 }
@@ -219,6 +228,7 @@ pub enum Answer {
     Schemas(Vec<String>),
     Tables(Vec<Table>),
     RowCounts(Vec<TableRowCount>),
+    DatabaseUsed,
     /// The query has ended; its output came before in [`EventKind::Query`].
     QueryDone,
 }
@@ -245,6 +255,7 @@ enum Command {
     Schemas(String),
     Tables(Scope),
     RowCounts(Scope),
+    UseDatabase(String),
     Query(QueryRequest),
 }
 
@@ -264,6 +275,20 @@ impl EventSink {
                 sent.map_err(|_| Interrupted)
             }
         }
+    }
+
+    /// Reports the database if it is not the one in `known`.
+    async fn database(&self, current: Option<&str>, known: &mut Option<String>) {
+        let Some(current) = current.filter(|current| known.as_deref() != Some(current)) else {
+            return;
+        };
+        // Nobody reads this one, so the next request has to say it.
+        if self.request.abandoned.load(Ordering::Acquire) {
+            return;
+        }
+        *known = Some(current.to_owned());
+        let event = EventKind::DatabaseChanged(current.to_owned());
+        let _ = self.events.send(self.envelope(event)).await;
     }
 
     async fn finish(&self, result: Result<Answer, DriverError>) {
@@ -313,7 +338,14 @@ async fn run_session(
         Ok(connection) => (Some(connection), Ok(Answer::Connected)),
         Err(error) => (None, Err(error)),
     };
-    sink(request).finish(answer).await;
+    let mut database = None;
+    let connecting = sink(request);
+    if let Some(open) = &connection {
+        connecting
+            .database(open.current_database(), &mut database)
+            .await;
+    }
+    connecting.finish(answer).await;
 
     while let Some(open) = &mut connection {
         let Some(Job { request, command }) = jobs.recv().await else {
@@ -335,6 +367,9 @@ async fn run_session(
         };
         if connection.as_ref().is_some_and(|open| !open.is_open()) {
             connection = None;
+        }
+        if let Some(open) = &connection {
+            sink.database(open.current_database(), &mut database).await;
         }
         sink.finish(answer).await;
     }
@@ -372,6 +407,10 @@ async fn run_command(
             .estimate_row_counts(&scope, cancel)
             .await
             .map(Answer::RowCounts),
+        Command::UseDatabase(name) => connection
+            .use_database(&name, cancel)
+            .await
+            .map(|()| Answer::DatabaseUsed),
         Command::Query(query) => {
             let sink = EventSink {
                 events: events.clone(),

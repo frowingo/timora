@@ -25,9 +25,13 @@ simple queries without the app ever freezing.
   interface: the system keychain in the app, memory in tests
 - [ ] Edit a saved connection
 - [x] Explorer: databases, schemas, tables, estimated row counts
-- [ ] Run a query, show results in a virtualised table, show messages
-- [ ] Cancel a running query from the interface. If the session ends, reconnect
+- [x] Run a query, show results in a virtualised table, show messages
+- [x] Cancel a running query from the interface. If the session ends, reconnect
   and say that it was reset
+- [ ] Split a script at `GO`. The server does not know it and reports an error
+- [ ] Say how many rows an `INSERT`, `UPDATE` or `DELETE` changed. The driver
+  does not report it yet
+- [ ] Copy cells and rows from a result
 - [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
   statement loses its colours
 - [ ] Ask before closing a tab that has text in it (it is lost today)

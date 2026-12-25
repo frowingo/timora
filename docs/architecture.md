@@ -41,6 +41,8 @@ to use them: `start_test` in `timora-app/src/connections/form.rs`.
   `None` the session is over: open a new one.
 - A cancelled SQL Server query keeps its session, unless the server does not
   confirm within five seconds, for example while it undoes a large change.
+- `DatabaseChanged` says which database the session uses: after connecting, and
+  whenever it changed, also through a `USE` in a query.
 
 ## Driver contract
 
@@ -63,6 +65,9 @@ Server driver reads on and drops the rows. Stopping the query instead would
 skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
 it ends or the user cancels it. A MongoDB driver can close its cursor.
+
+A query also keeps at most 100 results and 1,000 messages. Both limits are
+stated in the messages.
 
 ## Saved connections
 
@@ -98,6 +103,30 @@ into rows for the kit's tree, which draws only the visible ones.
   expanded is loaded again after connecting again.
 - The label of a tree item is what a screen reader says, for example
   `orders, ~1.2M rows`. `ListItem` has no role, so a label there is not read.
+
+## Queries
+
+`QueryPane` in `timora-app/src/query.rs` holds the tabs. A `QueryTab`
+(`query/tab.rs`) owns the text, the session and the run. `Output`
+(`query/output.rs`) shows the results, the messages and the status.
+
+- Each tab has its own session. It opens when a connection is chosen or at the
+  first run, and stays open between runs, so temporary tables and transactions
+  survive. A new tab takes over the connection and database, not the session.
+- The database shown is the one the server confirmed. Nothing can run while it
+  is being changed.
+- The selection runs, or all of the text without one. The line of an error is
+  counted from the start of the editor.
+- Results and messages appear as they arrive and stay after an error or a
+  cancellation. Only visible cells and messages are drawn, and a cell shows at
+  most the first 300 characters.
+- "Cancelling" is shown until the server confirms. While still connecting there
+  is nothing to confirm, so the attempt is dropped.
+- When a session ends, the tab connects again once and says that temporary
+  tables and transactions are gone. It never runs the query again by itself. As
+  in the explorer, a lost connection is noticed at the next request.
+- Dropping a tab closes its session and cancels its query. Deleting the
+  connection does the same for every tab that uses it.
 
 ## Row counts
 

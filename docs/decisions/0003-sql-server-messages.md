@@ -16,5 +16,8 @@ and this needs no copy of the library.
 the text is available, not the number, severity or line of a message. The number
 of affected rows (`5 rows affected`) is not available for queries at all.
 
+The name of the current database is read in the same way, from the event of a
+second line. `the_current_database_is_known_and_can_be_changed` guards it.
+
 **Revisit if** `tiberius` returns messages itself. Since
 [0005](0005-patched-tiberius.md) we could also add this to our patch.

@@ -22,8 +22,9 @@ use gpui_kit::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
-    Capabilities, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError, DriverRuntime,
-    ErrorKind, QueryLanguage, QueryOutput, RowCount, Scope, Table, TableRowCount,
+    Capabilities, Column, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError,
+    DriverRuntime, ErrorKind, MessageKind, QueryLanguage, QueryOutput, RowCount, Scope,
+    ServerMessage, Table, TableRowCount, Value,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -131,7 +132,11 @@ impl Passwords for MemoryPasswords {
 
 /// A server in memory. The tests change `state` and see what was asked.
 ///
-/// Requests are named `databases`, `schemas shop`, `tables shop.dbo` and
+/// Its queries are scripts, with one of these commands per line: `columns a,b`,
+/// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `print text`, `fail`, `use shop`, `lose` to end the
+/// connection, and `wait` with a name that can be held.
+///
+/// Requests are named `query` with the text, `use shop`, `databases`, `schemas shop`, `tables shop.dbo` and
 /// `counts shop.dbo`.
 #[derive(Default)]
 pub struct FakeDriver {
@@ -152,6 +157,8 @@ pub struct FakeState {
     pub failing: HashMap<String, String>,
     /// The next request finds the connection gone.
     pub cut: bool,
+    /// The server is gone for new connections as well.
+    pub down: bool,
     pub asked: Vec<String>,
     pub cancelled: Vec<String>,
     /// The password of the last sign-in.
@@ -206,12 +213,16 @@ impl Driver for FakeDriver {
             "unreachable" => {
                 return Err(DriverError::new(ErrorKind::Connect, "No route to host."));
             }
+            _ if self.state().down => {
+                return Err(DriverError::new(ErrorKind::Connect, "The server is down."));
+            }
             _ => {}
         }
         self.state().password = Some(options.password.expose_secret().into());
         Ok(Box::new(FakeConnection {
             state: Arc::clone(&self.state),
             open: true,
+            database: options.database.clone().unwrap_or("master".into()),
             _session: Counted::new(&self.sessions),
         }))
     }
@@ -220,6 +231,7 @@ impl Driver for FakeDriver {
 struct FakeConnection {
     pub state: Arc<Mutex<FakeState>>,
     open: bool,
+    database: String,
     _session: Counted,
 }
 
@@ -265,6 +277,21 @@ impl FakeConnection {
                 })
             })
             .collect()
+    }
+}
+
+fn column(name: &str) -> Column {
+    Column {
+        name: name.into(),
+        type_name: "text".into(),
+    }
+}
+
+fn value(text: &str) -> Value {
+    match (text, text.parse()) {
+        ("NULL", _) => Value::Null,
+        (_, Ok(number)) => Value::Int(number),
+        _ => Value::Text(text.into()),
     }
 }
 
@@ -339,13 +366,73 @@ impl Connection for FakeConnection {
             .collect())
     }
 
+    fn current_database(&self) -> Option<&str> {
+        Some(&self.database)
+    }
+
+    async fn use_database(
+        &mut self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), DriverError> {
+        self.ask(format!("use {name}"), cancel).await?;
+        self.database = name.into();
+        Ok(())
+    }
+
     async fn run_query(
         &mut self,
-        _: &str,
-        _: &mut QueryOutput,
-        _: &CancellationToken,
+        text: &str,
+        output: &mut QueryOutput,
+        cancel: &CancellationToken,
     ) -> Result<(), DriverError> {
-        Err(DriverError::unsupported("queries"))
+        self.ask(format!("query {text}"), cancel).await?;
+        for (index, line) in text.lines().enumerate() {
+            let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match command {
+                "columns" => {
+                    output
+                        .start_table(rest.split(',').map(column).collect())
+                        .await?
+                }
+                "row" => output.row(rest.split(',').map(value).collect()).await?,
+                "wide" => {
+                    let numbers = 0..rest.parse().unwrap();
+                    let columns = numbers
+                        .clone()
+                        .map(|number: i64| column(&number.to_string()));
+                    output.start_table(columns.collect()).await?;
+                    output.row(numbers.map(Value::Int).collect()).await?;
+                }
+                "rows" => {
+                    for number in 0..rest.parse().unwrap() {
+                        output.row(vec![Value::Int(number)]).await?;
+                    }
+                }
+                "print" => {
+                    let kind = MessageKind::Info;
+                    let text = rest.into();
+                    output.message(ServerMessage { kind, text }).await?;
+                }
+                "wait" => {
+                    output.flush().await?;
+                    self.ask(line.into(), cancel).await?;
+                }
+                "use" => self.database = rest.into(),
+                "lose" => {
+                    self.open = false;
+                    return Err(DriverError::connection_lost());
+                }
+                _ => {
+                    return Err(DriverError {
+                        code: Some(102),
+                        line: u32::try_from(index + 1).ok(),
+                        ..DriverError::new(ErrorKind::Server, format!("Incorrect: {line}"))
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -384,7 +471,8 @@ impl Ui {
         result
     }
 
-    pub fn click(&self, id: &'static str, cx: &mut TestAppContext) {
+    pub fn click(&self, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) {
+        let id = id.into();
         self.with(cx, |window, cx| window.click(id, cx));
     }
 
@@ -463,13 +551,26 @@ impl Ui {
     /// Picks a command from the menu of a connection.
     pub fn choose(&self, connection: &SavedConnection, command: &str, cx: &mut TestAppContext) {
         let id = SharedString::from(format!("connection-menu-{}", connection.id));
-        self.with(cx, |window, cx| window.click(id, cx));
+        self.pick(id, command, cx);
+    }
+
+    /// Opens a menu and picks one of its items.
+    pub fn pick(&self, menu: impl Into<gpui_kit::ElementId>, item: &str, cx: &mut TestAppContext) {
+        let menu = menu.into();
+        self.with(cx, |window, cx| window.click(menu, cx));
         self.with(cx, |window, cx| {
             let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
-            let item = items.iter().find(|item| item.label() == Some(command));
-            let center = item.expect(command).bounds().center();
+            let found = items.iter().find(|found| found.label() == Some(item));
+            let center = found.expect(item).bounds().center();
             click_at(center, window, cx);
         });
+    }
+
+    pub fn label(&self, id: &'static str, cx: &mut TestAppContext) -> Option<String> {
+        self.with(cx, |window, _| {
+            let found = window.try_find(id)?;
+            found.label().map(str::to_owned)
+        })
     }
 
     /// Answers the question whether to delete.
@@ -490,7 +591,7 @@ fn labels(window: &Window) -> Vec<String> {
         .collect()
 }
 
-fn click_at(position: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut App) {
+pub fn click_at(position: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut App) {
     window.pointer_move(position, None, cx);
     window.pointer_down(position, gpui_kit::MouseButton::Left, cx);
     window.pointer_up(position, gpui_kit::MouseButton::Left, cx);
