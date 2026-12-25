@@ -11,9 +11,9 @@ use std::{sync::Arc, time::Duration};
 
 use container::server;
 use timora_core::{
-    Answer, ConnectionOptions, DriverError, DriverRuntime, ErrorKind, EventKind, Events,
-    MessageKind, QueryEvent, QueryRequest, RequestHandle, Row, RowCount, Scope, ServerMessage,
-    Session, Table, Value,
+    Answer, ConnectionOptions, Driver as _, DriverError, DriverRuntime, ErrorKind, EventKind,
+    Events, MessageKind, QueryEvent, QueryRequest, Reach, RequestHandle, Row, RowCount, Scope,
+    ServerMessage, Session, Table, Value,
 };
 use timora_drivers::SqlServer;
 use tokio::time::timeout;
@@ -640,4 +640,16 @@ INSERT #done VALUES (1)";
     let outcome = database.finish(&request).await;
     assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
     assert_eq!(database.number("SELECT COUNT(*) FROM #done").await, 0);
+}
+
+#[tokio::test]
+async fn one_connection_reaches_every_database_of_a_server() {
+    let Some(server) = server().await else { return };
+    let mut options = server.clone();
+    options.host = format!("tcp:{},{}", server.host, server.port);
+    options.port = 1;
+
+    let connection = SqlServer.connect(&options).await.unwrap();
+
+    assert_eq!(connection.reach(), Reach::Server);
 }

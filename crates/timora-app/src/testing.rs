@@ -23,10 +23,11 @@ use gpui_kit::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
-    Capabilities, Column, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError,
-    DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, RowCount, Scope, ServerMessage, Table,
-    TableRowCount, Value,
+    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
+    DriverError, DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, Reach, RowCount, Scope,
+    ServerMessage, Table, TableRowCount, Value,
 };
+use timora_drivers::SqlServer;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -165,6 +166,10 @@ pub struct FakeState {
     /// Requests that wait until they are taken out of here or cancelled.
     pub held: HashSet<String>,
     pub failing: HashMap<String, String>,
+    /// Like Azure SQL Database: a connection sees only its own database, and
+    /// only `master` lists them all. Connecting is then the request
+    /// `connect shop`, which can be held and can fail.
+    pub separate: bool,
     /// The next request finds the connection gone.
     pub cut: bool,
     /// How often a query ran that changes something.
@@ -220,10 +225,32 @@ impl Driver for FakeDriver {
         !query.contains("change")
     }
 
+    /// The real one, because it needs no server.
+    fn server(&self, text: &str) -> Result<(String, Option<u16>), &'static str> {
+        SqlServer.server(text)
+    }
+
+    fn connection_string(&self, text: &str) -> Option<Result<ConnectionString, String>> {
+        SqlServer.connection_string(text)
+    }
+
     async fn connect(
         &self,
         options: &ConnectionOptions,
     ) -> Result<Box<dyn Connection>, DriverError> {
+        let database = options.database.clone().unwrap_or("master".into());
+        if self.state().separate {
+            let name = format!("connect {database}");
+            self.state().asked.push(name.clone());
+            let _waiting = Counted::new(&self.waiting);
+            while self.state().held.contains(&name) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            if let Some(message) = self.state().failing.get(&name) {
+                let message = message.clone();
+                return Err(DriverError::new(ErrorKind::Authentication, message));
+            }
+        }
         match options.host.as_str() {
             "silent" => {
                 let _waiting = Counted::new(&self.waiting);
@@ -242,7 +269,7 @@ impl Driver for FakeDriver {
         Ok(Box::new(FakeConnection {
             state: Arc::clone(&self.state),
             open: true,
-            database: options.database.clone().unwrap_or("master".into()),
+            database,
             _session: Counted::new(&self.sessions),
         }))
     }
@@ -256,6 +283,14 @@ struct FakeConnection {
 }
 
 impl FakeConnection {
+    /// What a server says that does not let a connection leave its database.
+    fn check(&self, database: &str) -> Result<(), DriverError> {
+        match self.state.lock().unwrap().separate && self.database != database {
+            true => Err(DriverError::new(ErrorKind::Server, "Not supported.")),
+            false => Ok(()),
+        }
+    }
+
     async fn ask(&mut self, name: String, cancel: &CancellationToken) -> Result<(), DriverError> {
         self.state.lock().unwrap().asked.push(name.clone());
         loop {
@@ -333,12 +368,11 @@ impl Connection for FakeConnection {
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError> {
         self.ask("databases".into(), cancel).await?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .databases
-            .keys()
+        let state = self.state.lock().unwrap();
+        let lists_all = !state.separate || self.database == "master";
+        let names = state.databases.keys();
+        Ok(names
+            .filter(|name| lists_all || **name == self.database)
             .cloned()
             .collect())
     }
@@ -349,6 +383,7 @@ impl Connection for FakeConnection {
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError> {
         self.ask(format!("schemas {database}"), cancel).await?;
+        self.check(database)?;
         let state = self.state.lock().unwrap();
         let schemas = state.databases.get(database);
         Ok(schemas
@@ -364,6 +399,7 @@ impl Connection for FakeConnection {
         cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError> {
         self.ask(format!("tables {}", path(scope)), cancel).await?;
+        self.check(&scope.database)?;
         Ok(self
             .tables(scope)
             .into_iter()
@@ -377,6 +413,7 @@ impl Connection for FakeConnection {
         cancel: &CancellationToken,
     ) -> Result<Vec<TableRowCount>, DriverError> {
         self.ask(format!("counts {}", path(scope)), cancel).await?;
+        self.check(&scope.database)?;
         let tables = self.tables(scope).into_iter();
         Ok(tables
             .map(|(table, rows)| TableRowCount {
@@ -384,6 +421,15 @@ impl Connection for FakeConnection {
                 rows: RowCount::Estimated(rows),
             })
             .collect())
+    }
+
+    fn reach(&self) -> Reach {
+        match self.state.lock().unwrap().separate {
+            false => Reach::Server,
+            true => Reach::Database {
+                list_from: (self.database != "master").then(|| "master".into()),
+            },
+        }
     }
 
     fn current_database(&self) -> Option<&str> {
@@ -396,6 +442,7 @@ impl Connection for FakeConnection {
         cancel: &CancellationToken,
     ) -> Result<(), DriverError> {
         self.ask(format!("use {name}"), cancel).await?;
+        self.check(name)?;
         self.database = name.into();
         Ok(())
     }

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Connection, ConnectionOptions, Driver, DriverError, ErrorKind, Interrupted, QueryEvent,
-    QueryOutput, QueryRequest, Scope, Table, TableRowCount,
+    QueryOutput, QueryRequest, Reach, Scope, Table, TableRowCount,
 };
 
 /// Events waiting for the interface, per session. With batches of rows this
@@ -223,7 +223,7 @@ pub enum EventKind {
 /// The result of a request that succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    Connected,
+    Connected(Reach),
     Databases(Vec<String>),
     Schemas(Vec<String>),
     Tables(Vec<Table>),
@@ -335,7 +335,10 @@ async fn run_session(
     drop(options);
 
     let (mut connection, answer) = match connected {
-        Ok(connection) => (Some(connection), Ok(Answer::Connected)),
+        Ok(connection) => {
+            let answer = Answer::Connected(connection.reach());
+            (Some(connection), Ok(answer))
+        }
         Err(error) => (None, Err(error)),
     };
     let mut database = None;

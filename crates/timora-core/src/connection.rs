@@ -17,6 +17,21 @@ pub struct ConnectionOptions {
     pub trust_server_certificate: bool,
 }
 
+/// What a connection string says. `Debug` does not reveal the password.
+#[derive(Clone, Debug)]
+pub struct ConnectionString {
+    pub host: String,
+    /// `None` for the default port.
+    pub port: Option<u16>,
+    pub database: Option<String>,
+    pub user: Option<String>,
+    /// `None` if it is missing or was replaced by a placeholder.
+    pub password: Option<SecretString>,
+    pub trust_server_certificate: bool,
+    /// What Timora cannot do or does differently, as sentences for the user.
+    pub notes: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

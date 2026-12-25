@@ -381,3 +381,141 @@ fn testing_an_edited_connection_uses_the_saved_password(cx: &mut TestAppContext)
         Some("No password")
     );
 }
+
+fn paste(ui: &Ui, text: &str, cx: &mut TestAppContext) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.into()));
+    ui.click("paste-connection-string", cx);
+}
+
+fn values(ui: &Ui, cx: &mut TestAppContext) -> [String; 4] {
+    ui.with(cx, |window, _| {
+        ["host", "port", "user", "database"].map(|field| {
+            let id = gpui_kit::SharedString::from(format!("connection-{field}"));
+            window.find(id).value().unwrap_or_default().to_owned()
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_connection_string_fills_the_form(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    ui.click("add-connection", cx);
+
+    paste(
+        &ui,
+        &format!(
+            "Server=tcp:db.example.com,1444;Initial Catalog=orders;User ID=writer;\
+             Password=\"{PASSWORD};\";TrustServerCertificate=True;Connection Timeout=60;"
+        ),
+        cx,
+    );
+
+    assert_eq!(
+        values(&ui, cx),
+        ["db.example.com", "1444", "writer", "orders"]
+    );
+    assert!(!ui.has("connection-string", cx), "there is nothing to say");
+    ui.click("save-connection", cx);
+    assert!(!ui.form_is_open(cx));
+    let [saved] = setup.saved().try_into().unwrap();
+    assert!(saved.trust_server_certificate);
+    assert_eq!(
+        setup.passwords.saved.borrow()[&saved.id],
+        format!("{PASSWORD};")
+    );
+    let file = fs::read_to_string(setup.file()).unwrap();
+    assert!(!file.contains(PASSWORD));
+}
+
+#[gpui_kit::test]
+fn a_hidden_password_is_left_to_the_user(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    ui.click("add-connection", cx);
+
+    paste(
+        &ui,
+        "Data Source=db.example.com;UID=writer;PWD=******;Integrated Security=True",
+        cx,
+    );
+
+    assert_eq!(values(&ui, cx), ["db.example.com", "1433", "writer", ""]);
+    let note = ui.label("connection-string", cx).unwrap();
+    assert!(note.contains("Integrated Security"), "{note}");
+    ui.with(cx, |window, cx| {
+        assert_eq!(window.find("connection-password").focused(), Some(true));
+        window.input(PASSWORD, cx);
+    });
+    ui.click("save-connection", cx);
+    let [saved] = setup.saved().try_into().unwrap();
+    assert_eq!(setup.passwords.saved.borrow()[&saved.id], PASSWORD);
+}
+
+#[gpui_kit::test]
+fn a_connection_string_in_the_server_field_fills_the_form(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    ui.click("add-connection", cx);
+    let into_host = |text: &str, cx: &mut TestAppContext| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.into()));
+        ui.with(cx, |window, cx| {
+            window.click("connection-host", cx);
+            window.press("secondary-a", cx);
+            window.press("secondary-v", cx);
+        });
+    };
+
+    into_host("Server=db.example.com;Database=orders;User ID=writer", cx);
+    assert_eq!(
+        values(&ui, cx),
+        ["db.example.com", "1433", "writer", "orders"]
+    );
+
+    // Neither the field nor the error keeps any of a string that is broken.
+    into_host("Server=other;Password=half;secret", cx);
+    assert_eq!(values(&ui, cx)[0], "");
+    let error = ui.label("connection-string", cx).unwrap();
+    assert!(
+        !error.contains("half") && !error.contains("secret"),
+        "{error}"
+    );
+    ui.with(cx, |window, cx| {
+        window.click("connection-host", cx);
+        window.press("secondary-z", cx);
+    });
+    assert_eq!(values(&ui, cx)[0], "", "undo does not bring it back");
+}
+
+#[gpui_kit::test]
+fn other_text_in_the_clipboard_changes_nothing(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    ui.fill_form("db.example.com", cx);
+    paste(&ui, "SELECT 1; SELECT 2", cx);
+    assert_eq!(values(&ui, cx)[0], "db.example.com");
+    assert!(ui.has("connection-string", cx));
+}
+
+#[gpui_kit::test]
+fn the_server_can_be_written_as_in_other_tools(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    ui.fill_form("tcp:db.example.com,1444", cx);
+    ui.click("test-connection", cx);
+    ui.wait_until("the test to pass", cx, |window| {
+        window.find("test-status").label() == Some("Connected")
+    });
+    assert_eq!(setup.driver.state().host.as_deref(), Some("db.example.com"));
+    assert_eq!(values(&ui, cx)[..2], ["db.example.com", "1444"]);
+    ui.fill("connection-host", "host\\instance", cx);
+    ui.click("save-connection", cx);
+    assert!(ui.form_is_open(cx), "a named instance cannot be found");
+    ui.fill("connection-host", "tcp:db.example.com", cx);
+    ui.click("save-connection", cx);
+    let [saved] = setup.saved().try_into().unwrap();
+    assert_eq!(
+        (saved.name.as_str(), saved.host.as_str(), saved.port),
+        ("db.example.com", "db.example.com", 1444)
+    );
+}

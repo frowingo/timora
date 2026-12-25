@@ -284,7 +284,7 @@ impl QueryTab {
         if self.export.take().is_some() {
             self.output
                 .update(cx, |output, cx| output.end_export(ended, cx));
-            self.list_databases();
+            self.list_databases(cx);
             cx.notify();
         }
     }

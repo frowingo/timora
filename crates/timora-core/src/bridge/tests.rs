@@ -194,7 +194,7 @@ async fn finish(
 async fn open(runtime: &DriverRuntime, driver: FakeDriver) -> (Session, Events) {
     let (session, connect, mut events) = runtime.open(Arc::new(driver), options());
     let (_, result) = finish(&mut events, &connect).await;
-    assert_eq!(result, Ok(Answer::Connected));
+    assert_eq!(result, Ok(Answer::Connected(Reach::Server)));
     (session, events)
 }
 

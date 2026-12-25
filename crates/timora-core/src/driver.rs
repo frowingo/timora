@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use crate::{ConnectionOptions, DatabaseKind, DriverError, Highlighter, QueryOutput, RowCount};
+use crate::{
+    ConnectionOptions, ConnectionString, DatabaseKind, DriverError, Highlighter, QueryOutput,
+    RowCount,
+};
 
 /// The row limit of a query unless the user chooses another.
 pub const DEFAULT_ROW_LIMIT: usize = 1_000;
@@ -21,6 +24,20 @@ pub trait Driver: Send + Sync {
 
     /// Colours for its query language, or `None` to show plain text.
     fn highlighter(&self) -> Option<&'static dyn Highlighter> {
+        None
+    }
+
+    /// Splits what the user wrote as the server into its name and its port, if
+    /// this database has a way to write both. The error is for the user and
+    /// must not repeat the text.
+    fn server(&self, text: &str) -> Result<(String, Option<u16>), &'static str> {
+        Ok((text.trim().to_owned(), None))
+    }
+
+    /// Reads a connection string of this database. `None` if the text is
+    /// something else. It can contain a password, so the error, which is for
+    /// the user, must not repeat any of it.
+    fn connection_string(&self, _text: &str) -> Option<Result<ConnectionString, String>> {
         None
     }
 
@@ -50,6 +67,11 @@ pub trait Connection: Send {
         None
     }
 
+    /// What this connection can see. This does not ask the server.
+    fn reach(&self) -> Reach {
+        Reach::Server
+    }
+
     /// Makes later queries run on another database and keeps the state of the
     /// session, such as temporary tables. A database that cannot do this
     /// returns the default, and the interface has to open another session.
@@ -61,7 +83,8 @@ pub trait Connection: Send {
         Err(DriverError::unsupported("changing the database"))
     }
 
-    /// The databases this user can open.
+    /// The databases this user can open. With [`Reach::Database`] it can also
+    /// name others, because only opening one shows whether that works.
     async fn list_databases(
         &mut self,
         cancel: &CancellationToken,
@@ -101,6 +124,20 @@ pub trait Connection: Send {
         output: &mut QueryOutput,
         cancel: &CancellationToken,
     ) -> Result<(), DriverError>;
+}
+
+/// Which databases one connection can work with. This depends on the server, so
+/// it is known only after connecting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Every database of the server.
+    Server,
+    /// Only the current one. Each other database needs a connection of its own.
+    Database {
+        /// The database whose connection can list all others, unless it is the
+        /// current one. The user may not be allowed to open it.
+        list_from: Option<String>,
+    },
 }
 
 /// What a database can do, so the interface does not offer the rest.

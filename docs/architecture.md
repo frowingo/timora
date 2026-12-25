@@ -44,6 +44,13 @@ to use them: `start_test` in `timora-app/src/connections/form.rs`.
 - `DatabaseChanged` says which database the session uses: after connecting, and
   whenever it changed, also through a `USE` in a query.
 
+### One connection per database
+
+On most servers one connection can look into every database. On Azure SQL
+Database it sees only its own. `Answer::Connected` carries a `Reach` that says
+which it is, and the interface follows it. See
+[decision 12](decisions/0012-connections-per-database.md).
+
 ## Driver contract
 
 `Driver` and `Connection` in `timora-core/src/driver.rs`. It has to fit both SQL
@@ -53,6 +60,11 @@ and MongoDB:
   into columns inside the driver.
 - A driver states what it supports (`Capabilities`) instead of pretending every
   database has schemas or SQL.
+- What depends on the server and not on the product, such as `Reach`, is known
+  only after connecting and belongs to the `Connection`.
+- The driver understands the ways to write a server and a connection string of
+  its product (`Driver::server` and `Driver::connection_string`). Its errors
+  never repeat the text, which can contain a password.
 - Listing objects and counting rows are separate calls, so a slow count never
   delays the list.
 - Drivers write results to a `QueryOutput`, which applies the limits and builds
@@ -107,6 +119,34 @@ the file, the keychain, the runtime and the driver, and tests replace them.
 - A password is read only when connecting, by `Connections::open`, because the
   system may ask the user. A missing password is an error with its own message.
 
+### Server names and connection strings
+
+`sql_server/address.rs` reads both.
+
+- The Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
+  what it understood after Test or Save. The driver reads the name again when it
+  connects, so connections that were saved like that work too. A port in the
+  name wins over the Port field.
+- "Paste Connection String" fills the form from the clipboard, and so does a
+  connection string pasted into the Server field. Only the fields keep something
+  of it, and the undo history of the Server field is cleared.
+- What Timora does not support is said in the form. A setting it does not know is
+  counted but not named: it can be a part of a password with a semicolon that is
+  not in quotes.
+- A password that is only a placeholder, such as `{your_password}` or stars,
+  counts as missing.
+
+### Connecting to SQL Server
+
+`sql_server/connect.rs` does it, within 60 seconds and until the user cancels.
+
+- Azure can send the client on to another machine. One such redirect is
+  followed, and the certificate then has to be for the new name.
+- A paused database on Azure refuses the first sign-in with error 40613 and
+  starts. The driver tries again every two seconds until the time is over.
+- `connect/tests.rs` has a small server that speaks the start of the protocol,
+  because Azure cannot run in a test.
+
 ### Editing a connection that is open
 
 A session cannot move to another server, and closing it would lose temporary
@@ -133,6 +173,11 @@ into rows for the kit's tree, which draws only the visible ones.
 - The session runs one request at a time, so row counts wait until no list is
   loading. A running count is cancelled when a list is needed, and repeated
   afterwards. A failed count leaves the list as it is and shows a warning.
+- With `Reach::Database`, each database that is opened gets a connection of its
+  own (`DatabaseLink`). If it fails, only the item of that database shows an
+  error. It closes after a minute without work, and opens again when needed. The
+  list of databases comes from a short connection to `master`. If the user may
+  not open that, only the current database is listed, with a warning.
 - Dropping a catalog closes its connection. Disconnecting and deleting do that.
 - A lost connection is noticed at the next request, not while idle. What was
   expanded is loaded again after connecting again.
@@ -150,6 +195,9 @@ into rows for the kit's tree, which draws only the visible ones.
   survive. A new tab takes over the connection and database, not the session.
 - The database shown is the one the server confirmed. Nothing can run while it
   is being changed.
+- With `Reach::Database`, another database means another session. The menu says
+  so before, and the tab says afterwards that temporary tables and open
+  transactions are gone, if anything ran.
 - The selection runs, or all of the text without one. The line of an error is
   counted from the start of the editor.
 - Results and messages appear as they arrive and stay after an error or a

@@ -1087,3 +1087,104 @@ fn a_new_name_is_shown_without_reconnecting(cx: &mut TestAppContext) {
     assert!(!ui.has("connection-changed", cx));
     assert_eq!(setup.driver.sessions.load(Ordering::SeqCst), 1);
 }
+
+/// A tab on `shop`, on a server like Azure SQL Database.
+fn setup_separate(cx: &mut TestAppContext) -> (Setup, Ui) {
+    let setup = Setup::new();
+    setup.driver.state().separate = true;
+    for name in ["archive", "master", "shop"] {
+        let databases = &mut setup.driver.state().databases;
+        databases.insert(name.into(), Default::default());
+    }
+    let ui = setup.open(cx);
+    ui.fill_form("server", cx);
+    ui.fill("connection-database", "shop", cx);
+    ui.click("save-connection", cx);
+    ui.pick("choose-connection", "server", cx);
+    wait_for_databases(&setup, &ui, cx);
+    (setup, ui)
+}
+
+fn refuse(setup: &Setup, database: &str) {
+    let mut state = setup.driver.state();
+    let request = format!("connect {database}");
+    state.failing.insert(request, "Login failed.".into());
+}
+
+/// The list is there, and the connection it came from is closed.
+fn wait_for_databases(setup: &Setup, ui: &Ui, cx: &mut TestAppContext) {
+    ui.wait_until("the databases", cx, |_| {
+        let listed = setup.driver.state().asked.contains(&"databases".into());
+        listed && setup.driver.sessions.load(Ordering::SeqCst) == 1
+    });
+}
+
+#[gpui_kit::test]
+fn on_azure_another_database_needs_another_session(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate(cx);
+    wait_for_label(&ui, "choose-database", "Database: shop", cx);
+
+    // Nothing ran, so nothing is lost.
+    ui.pick("choose-database", "archive", cx);
+    wait_for_label(&ui, "choose-database", "Database: archive", cx);
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+    assert!(!ui.has("query-notice", cx));
+
+    ui.pick("choose-database", "shop", cx);
+    wait_for_label(&ui, "query-notice", "Session reset", cx);
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+    let asked = setup.driver.state().asked.clone();
+    let connects = asked.iter().filter(|name| name.starts_with("connect"));
+    assert_eq!(
+        connects.collect::<Vec<_>>(),
+        [
+            "connect shop",
+            "connect master",
+            "connect archive",
+            "connect shop"
+        ]
+    );
+    assert!(!asked.iter().any(|name| name.starts_with("use")));
+    ui.wait_until("the old sessions to close", cx, |_| {
+        setup.driver.sessions.load(Ordering::SeqCst) == 1
+    });
+}
+
+#[gpui_kit::test]
+fn on_azure_a_refused_database_is_an_error_and_another_works(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate(cx);
+    run(&ui, "print x", cx);
+    wait_for_status(&ui, "Completed", cx);
+    refuse(&setup, "archive");
+
+    ui.pick("choose-database", "archive", cx);
+    wait_for_label(&ui, "query-notice", "Sign-in failed", cx);
+
+    ui.pick("choose-database", "shop", cx);
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+    assert!(!ui.has("query-notice", cx));
+}
+
+#[gpui_kit::test]
+fn on_azure_a_user_of_one_database_can_run_queries(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    refuse(&setup, "master");
+    {
+        let mut state = setup.driver.state();
+        state.separate = true;
+        state.databases.insert("shop".into(), Default::default());
+    }
+    let ui = setup.open(cx);
+    ui.fill_form("server", cx);
+    ui.fill("connection-database", "shop", cx);
+    ui.click("save-connection", cx);
+    ui.pick("choose-connection", "server", cx);
+    wait_for_databases(&setup, &ui, cx);
+
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+    assert!(!ui.has("query-notice", cx));
+}
