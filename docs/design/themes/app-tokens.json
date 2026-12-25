@@ -1,0 +1,38 @@
+{
+  "morpho": {
+    "light": {
+      "activity_bar.background": "#0F2148",
+      "activity_bar.foreground": "#A9BBDF",
+      "activity_bar.active.background": "#2A4585",
+      "activity_bar.active.foreground": "#FFFFFF",
+      "status_bar.foreground": "#FFFFFF",
+      "watermark.foreground": "#D8E0EC"
+    },
+    "dark": {
+      "activity_bar.background": "#070C18",
+      "activity_bar.foreground": "#8193B5",
+      "activity_bar.active.background": "#1E3565",
+      "activity_bar.active.foreground": "#FFFFFF",
+      "status_bar.foreground": "#FFFFFF",
+      "watermark.foreground": "#2A3A5C"
+    }
+  },
+  "monarch": {
+    "light": {
+      "activity_bar.background": "#241A17",
+      "activity_bar.foreground": "#C4B3AA",
+      "activity_bar.active.background": "#5A3421",
+      "activity_bar.active.foreground": "#FFFFFF",
+      "status_bar.foreground": "#FFFFFF",
+      "watermark.foreground": "#E2DCD9"
+    },
+    "dark": {
+      "activity_bar.background": "#0D0908",
+      "activity_bar.foreground": "#A08F86",
+      "activity_bar.active.background": "#4D2B18",
+      "activity_bar.active.foreground": "#FFFFFF",
+      "status_bar.foreground": "#FFFFFF",
+      "watermark.foreground": "#43352E"
+    }
+  }
+}
