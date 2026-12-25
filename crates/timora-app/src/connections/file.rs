@@ -7,13 +7,16 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use timora_core::DatabaseKind;
+use timora_core::{ConnectionOptions, DatabaseKind, MongoDbSettings};
 use uuid::Uuid;
 
 /// Raise this when an older Timora could no longer read the file, or would lose
 /// something by writing it.
-const VERSION: u32 = 1;
+///
+/// 2 added the settings of MongoDB.
+const VERSION: u32 = 2;
 
 /// Never changes or repeats, because the password is stored under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,9 +45,16 @@ pub struct SavedConnection {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// Empty for a server without sign-in, which only MongoDB has.
     pub user: String,
     #[serde(default)]
     pub trust_server_certificate: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mongodb: MongoDbSettings,
+}
+
+fn is_default(settings: &MongoDbSettings) -> bool {
+    *settings == MongoDbSettings::default()
 }
 
 impl SavedConnection {
@@ -52,7 +62,52 @@ impl SavedConnection {
     /// a session that stays open after a change is somewhere else than the
     /// connection now says. The database only matters for new sessions.
     pub fn leads_to_same_place(&self, other: &Self) -> bool {
-        (&self.host, self.port, &self.user) == (&other.host, other.port, &other.user)
+        let place = |one: &Self| {
+            let Self {
+                kind,
+                host,
+                port,
+                user,
+                mongodb,
+                ..
+            } = one.clone();
+            (kind, host, port, user, mongodb)
+        };
+        place(self) == place(other)
+    }
+
+    /// Whether there is a password for it in the keychain.
+    pub fn has_password(&self) -> bool {
+        !self.user.is_empty()
+    }
+
+    pub fn options(self, password: SecretString) -> ConnectionOptions {
+        ConnectionOptions {
+            host: self.host,
+            port: self.port,
+            database: self.database,
+            user: self.user,
+            password,
+            trust_server_certificate: self.trust_server_certificate,
+            mongodb: self.mongodb,
+        }
+    }
+
+    /// Where it leads, for a sentence: `localhost:1433 as sa`.
+    pub fn place(&self) -> String {
+        let Self {
+            host, port, user, ..
+        } = self;
+        // The servers of a replica set have their own ports, and DNS knows
+        // those behind a `mongodb+srv` name.
+        let mut place = match self.mongodb.srv || host.contains(',') {
+            true => host.clone(),
+            false => format!("{host}:{port}"),
+        };
+        if !user.is_empty() {
+            place.push_str(&format!(" as {user}"));
+        }
+        place
     }
 }
 
@@ -226,6 +281,7 @@ mod tests {
             database: Some("sales".into()),
             user: "reader".into(),
             trust_server_certificate: false,
+            mongodb: MongoDbSettings::default(),
         }
     }
 
@@ -295,7 +351,7 @@ mod tests {
     fn a_file_from_a_newer_version_is_left_alone() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("connections.json");
-        let newer = r#"{ "version": 2, "folders": [] }"#;
+        let newer = r#"{ "version": 3, "folders": [] }"#;
         fs::write(&path, newer).unwrap();
         let file = ConnectionFile::at(&path);
 

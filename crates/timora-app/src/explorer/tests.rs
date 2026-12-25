@@ -428,7 +428,7 @@ fn lists_what_sql_server_contains(cx: &mut TestAppContext) {
     };
     tokio.block_on(create_shop(server));
     let setup = Setup::new();
-    let ui = Ui::open(setup.connections_with(Arc::new(SqlServer), cx), cx);
+    let ui = Ui::open(setup.connections_with(vec![Arc::new(SqlServer)], cx), cx);
     ui.fill_form(&server.host, cx);
     ui.fill("connection-port", &server.port.to_string(), cx);
     ui.fill("connection-user", &server.user, cx);

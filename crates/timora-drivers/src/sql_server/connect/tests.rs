@@ -69,6 +69,7 @@ impl FakeServer {
             user: "reader".into(),
             password: String::new().into(),
             trust_server_certificate: true,
+            mongodb: Default::default(),
         }
     }
 

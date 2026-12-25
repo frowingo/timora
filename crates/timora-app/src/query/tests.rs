@@ -15,6 +15,7 @@ use crate::{
     testing::{Setup, Ui, click_at, container},
 };
 
+mod mongo;
 mod tabs;
 
 /// Titles of the open tabs, with the active one in brackets.
@@ -822,7 +823,7 @@ fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
         return;
     };
     let setup = Setup::new();
-    let ui = Ui::open(setup.connections_with(Arc::new(SqlServer), cx), cx);
+    let ui = Ui::open(setup.connections_with(vec![Arc::new(SqlServer)], cx), cx);
     ui.fill_form(&server.host, cx);
     ui.fill("connection-port", &server.port.to_string(), cx);
     ui.fill("connection-user", &server.user, cx);

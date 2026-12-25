@@ -1,6 +1,7 @@
 # 11. SQL, JSON and plain text
 
-Date: 2026-12-25. Status: accepted.
+Date: 2026-12-25. Status: accepted. MongoDB queries were added
+later as a fourth kind. A query has the language of the connection of its tab.
 
 **Decision.** A tab contains SQL, JSON or plain text. This decides its colours, and
 only SQL has the controls to run and the results. For a file the extension decides.

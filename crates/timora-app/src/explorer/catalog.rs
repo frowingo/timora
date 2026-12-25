@@ -104,7 +104,8 @@ pub enum View<'a> {
 pub struct Catalog {
     connection: SavedConnection,
     connections: Entity<Connections>,
-    capabilities: Capabilities,
+    /// `None` if this version does not know the database. It never opens.
+    capabilities: Option<Capabilities>,
     link: Link,
     folders: HashMap<Place, Folder>,
     /// Places whose tables still need row counts.
@@ -128,8 +129,8 @@ impl Catalog {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut catalog = Self {
+            capabilities: connections.read(cx).capabilities(connection.kind),
             connection,
-            capabilities: connections.read(cx).capabilities(),
             connections,
             link: Link::Connecting,
             folders: HashMap::new(),
@@ -563,7 +564,9 @@ impl Catalog {
             Ok(Answer::Databases(names)) => Ok(Contents::Databases(names)),
             Ok(Answer::Tables(tables)) => {
                 let label = |table: Table| CountedTable {
-                    label: table.label(self.capabilities.default_schema).into(),
+                    label: table
+                        .label(self.capabilities.and_then(|can| can.default_schema))
+                        .into(),
                     table,
                     rows: None,
                 };
@@ -586,7 +589,11 @@ impl Catalog {
             }
         }
         let has_tables = matches!(&contents, Ok(Contents::Tables(tables)) if !tables.is_empty());
-        if has_tables && self.capabilities.estimated_row_counts {
+        if has_tables
+            && self
+                .capabilities
+                .is_some_and(|can| can.estimated_row_counts)
+        {
             self.uncounted.push_back(place.clone());
         }
         if let Some(folder) = self.folders.get_mut(place) {

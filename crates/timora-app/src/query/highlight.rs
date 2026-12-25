@@ -33,9 +33,10 @@ pub fn has_very_long_line(text: &Rope) -> bool {
 
 /// Once an editor has a factory it cannot go back to the kit's own grammars. A
 /// tab can change its kind, so all colours come from here.
-pub fn factory(kind: Kind, sql: Option<&'static dyn Highlighter>) -> InputHighlighterFactory {
+/// `query` has the colours of the query language, if the tab is a query.
+pub fn factory(kind: Kind, query: Option<&'static dyn Highlighter>) -> InputHighlighterFactory {
     let language = match kind {
-        Kind::Sql => sql,
+        Kind::Sql | Kind::MongoDb => query,
         Kind::Json => Some(&json::Colours as &dyn Highlighter),
         Kind::Text => None,
     };

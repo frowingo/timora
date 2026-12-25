@@ -10,10 +10,8 @@ use timora_core::DatabaseKind;
 pub fn connection(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::SqlServer => icon(include_bytes!("../icons/sql-server.svg")),
-        DatabaseKind::PostgreSql
-        | DatabaseKind::MongoDb
-        | DatabaseKind::MySql
-        | DatabaseKind::Sqlite => database(),
+        DatabaseKind::MongoDb => icon(include_bytes!("../icons/mongodb.svg")),
+        DatabaseKind::PostgreSql | DatabaseKind::MySql | DatabaseKind::Sqlite => database(),
     }
 }
 
@@ -21,8 +19,12 @@ pub fn database() -> Icon {
     icon(include_bytes!("../icons/database.svg"))
 }
 
-pub fn table() -> Icon {
-    icon(include_bytes!("../icons/table.svg"))
+/// The icon of what a database contains.
+pub fn table(kind: DatabaseKind) -> Icon {
+    match kind {
+        DatabaseKind::MongoDb => icon(include_bytes!("../icons/collection.svg")),
+        _ => icon(include_bytes!("../icons/table.svg")),
+    }
 }
 
 fn icon(svg: &[u8]) -> Icon {

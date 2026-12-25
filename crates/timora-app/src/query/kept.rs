@@ -27,7 +27,9 @@ use crate::connections::SavedConnection;
 
 /// Raise this when an older Timora could no longer read the list, or would lose
 /// something by writing it.
-const VERSION: u32 = 1;
+///
+/// 2 added queries and connections for MongoDB.
+const VERSION: u32 = 2;
 /// The most that a crash can lose, and how often a long text is written while
 /// the user types.
 const DELAY: Duration = Duration::from_secs(1);
@@ -768,13 +770,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let newer = root.path().join("some-window");
         fs::create_dir(&newer).unwrap();
-        fs::write(newer.join(LIST), r#"{ "version": 2 }"#).unwrap();
+        fs::write(newer.join(LIST), r#"{ "version": 3 }"#).unwrap();
 
         let (mut folder, restored) = open(root.path());
         assert!(restored.notice.unwrap().contains("newer version"));
         folder.save(1, &tabs(&["mine"])).unwrap();
         let list = fs::read_to_string(newer.join(LIST)).unwrap();
-        assert_eq!(list, r#"{ "version": 2 }"#);
+        assert_eq!(list, r#"{ "version": 3 }"#);
     }
 
     #[cfg(unix)]

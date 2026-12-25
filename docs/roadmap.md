@@ -48,10 +48,18 @@ simple queries without the app ever freezing.
 - [ ] Decide whether to warn about an open transaction when closing a tab or
   quitting. The driver would have to ask for `@@TRANCOUNT` after each run
 
-## Phase 2: PostgreSQL and MongoDB
+## Phase 2: MongoDB and PostgreSQL
 
+- [x] MongoDB driver: connect, list, estimate counts, `find`, `aggregate`, counts and
+  `distinct`, cancel. It only reads. See `docs/decisions/0013-mongodb.md` and
+  `docs/decisions/0014-mongodb-queries.md`
+- [x] Choose the kind of database in the connection form, and read `mongodb://` and
+  `mongodb+srv://` addresses
+- [x] Collections in the explorer. Open one with a double click
+- [x] Documents as a table and as JSON, and export to Excel, CSV and JSON
+- [ ] Check MongoDB on a real Atlas cluster: SRV, TLS, an address that is not
+  allowed, and a user who may not list databases
 - [ ] PostgreSQL driver
-- [ ] MongoDB driver: `find`, `aggregate`, `count`; table and JSON results
 
 ## Phase 3: MySQL and SQLite
 
@@ -66,5 +74,5 @@ simple queries without the app ever freezing.
 
 ## Later
 
-Editing rows, autocomplete, query history, Redis, Entra ID sign-in,
+Editing rows and documents, autocomplete, query history, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

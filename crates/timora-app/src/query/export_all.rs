@@ -11,14 +11,15 @@ use gpui_kit::{
     },
 };
 use timora_core::{
-    DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest, RequestHandle, Row, Value,
+    DatabaseKind, Document, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest,
+    RequestHandle, Row,
 };
 use tokio::sync::mpsc;
 
 use super::{
     export::{Complete, Unfinished, Writer},
-    output::{ExportEnd, Exporting, ResultToExport, ask_for_path, row_count, source},
-    result::column_names,
+    output::{ExportEnd, Exporting, ResultToExport, ask_for_path, source},
+    result::{Items, column_names},
     tab::QueryTab,
 };
 
@@ -28,6 +29,7 @@ const WAITING: usize = 4;
 /// What a run sent to the server, to be able to repeat it on the same session.
 #[derive(Clone)]
 pub(super) struct Sent {
+    pub kind: DatabaseKind,
     pub text: String,
     /// The one it started on.
     pub database: Option<String>,
@@ -35,6 +37,7 @@ pub(super) struct Sent {
 
 pub(super) struct FullExport {
     result: usize,
+    items: Items,
     names: Vec<String>,
     sent: Sent,
     /// `None` until the user has chosen a file.
@@ -49,6 +52,7 @@ pub(super) struct FullExport {
 
 pub(super) enum ForFile {
     Rows(Vec<Row>),
+    Documents(Vec<Document>),
     /// Without this the rows are not complete.
     End,
 }
@@ -75,12 +79,12 @@ impl QueryTab {
             });
             return;
         };
-        if self.connections.read(cx).only_reads(&sent.text) {
+        if self.connections.read(cx).only_reads(sent.kind, &sent.text) {
             self.start_full_export(what, sent, cx);
             return;
         }
 
-        let (tab, loaded) = (cx.weak_entity(), row_count(what.part.len()));
+        let (tab, loaded) = (cx.weak_entity(), what.part.count());
         let text = SharedString::from(format!(
             "To export all rows, Timora has to run the query again. This query may do more than \
              read. Changes it makes, such as inserting rows, would be made a second time. You can \
@@ -133,9 +137,10 @@ impl QueryTab {
             return;
         }
         let ResultToExport { index, part, .. } = &what;
-        let (index, names) = (*index, part.names.clone());
+        let (index, names, items) = (*index, part.names.clone(), part.items);
         let chosen = ask_for_path(&what, cx);
-        let file_names = names.clone();
+        // The fields of later documents are not known yet.
+        let columns = (items == Items::Rows).then(|| names.clone());
         let unfinished = cx.default_global::<Unfinished>().clone();
         let task = cx.spawn(async move |this, cx| {
             let ended = async {
@@ -144,7 +149,7 @@ impl QueryTab {
                 };
                 // Before asking the server, to find out early if it cannot work.
                 let writer = cx.background_spawn(async move {
-                    Writer::new(&file_names, &path, what.kind, &unfinished)
+                    Writer::new(columns.as_deref(), &path, what.kind, &unfinished)
                 });
                 let writer = writer.await?;
                 let (to_file, rows) = mpsc::channel(WAITING);
@@ -161,6 +166,7 @@ impl QueryTab {
         });
         self.export = Some(FullExport {
             result: index,
+            items,
             names,
             sent,
             request: None,
@@ -184,7 +190,7 @@ impl QueryTab {
         let (Some(export), Some(session), true) = (&mut self.export, session, same_session) else {
             return Err("The session of the query has ended. Run the query again first.".into());
         };
-        let Sent { text, database } = export.sent.clone();
+        let Sent { text, database, .. } = export.sent.clone();
         let query = QueryRequest::complete(text, export.result, database);
         export.request = Some(session.run_query(query));
         export.to_file = Some(to_file);
@@ -211,11 +217,11 @@ impl QueryTab {
             EventKind::Query(QueryEvent::TableStarted(columns)) => {
                 names = Some(column_names(columns));
             }
+            // Documents can have other fields than the first time.
             EventKind::Query(QueryEvent::DocumentsStarted) => names = Some(export.names.clone()),
             EventKind::Query(QueryEvent::Rows(rows)) => what = Some(ForFile::Rows(rows)),
             EventKind::Query(QueryEvent::Documents(documents)) => {
-                let rows = documents.into_iter().map(|row| vec![Value::Document(row)]);
-                what = Some(ForFile::Rows(rows.collect()));
+                what = Some(ForFile::Documents(documents));
             }
             // Messages were shown when the query ran first.
             EventKind::Query(_) => {}
@@ -241,9 +247,11 @@ impl QueryTab {
                 return Ok(None);
             }
         }
-        if let Some(ForFile::Rows(rows)) = &what {
-            export.rows += rows.len();
-        }
+        export.rows += match &what {
+            Some(ForFile::Rows(rows)) => rows.len(),
+            Some(ForFile::Documents(documents)) => documents.len(),
+            Some(ForFile::End) | None => 0,
+        };
         let delivery = export.to_file.clone().zip(what);
         self.show_export(cx);
         Ok(delivery)
@@ -296,7 +304,7 @@ impl QueryTab {
         let progress = match (&export.to_file, export.cancelling) {
             (None, _) => Exporting::Choosing,
             (_, true) => Exporting::Cancelling,
-            _ => Exporting::Rows(export.rows),
+            _ => Exporting::Items(export.items, export.rows),
         };
         self.output
             .update(cx, |output, cx| output.show_export(progress, cx));
@@ -308,6 +316,7 @@ async fn write(mut writer: Writer, mut rows: mpsc::Receiver<ForFile>) -> Result<
     loop {
         match rows.recv().await {
             Some(ForFile::Rows(rows)) => writer.add(rows.iter().map(Vec::as_slice))?,
+            Some(ForFile::Documents(documents)) => writer.add_documents(documents.iter())?,
             Some(ForFile::End) => return writer.complete(),
             None => return Err("The query was interrupted.".into()),
         }
