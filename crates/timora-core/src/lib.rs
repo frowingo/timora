@@ -7,8 +7,10 @@ mod bridge;
 mod connection;
 mod database_kind;
 mod driver;
+mod edit;
 mod error;
 mod highlight;
+mod objects;
 mod output;
 mod row_count;
 mod value;
@@ -22,8 +24,13 @@ pub use driver::{
     Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Table,
     TableRowCount,
 };
+pub use edit::{
+    Comparison, EditColumn, EditableRows, FieldChange, Filter, RowChange, RowChanges, RowsRequest,
+    Saved,
+};
 pub use error::{DriverError, ErrorKind};
 pub use highlight::{Highlighter, LineState, TokenKind};
+pub use objects::{ColumnDesign, DbObject, Folder, FolderParent, TableDesign};
 pub use output::{
     Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, RESULT_LIMIT, ServerMessage,
 };

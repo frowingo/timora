@@ -91,6 +91,18 @@ pub struct Origin {
     databases: Vec<SharedString>,
 }
 
+impl Origin {
+    pub fn of(connection: SavedConnection, database: SharedString) -> Self {
+        Self {
+            target: Some(Target {
+                connection,
+                database: Some(database),
+            }),
+            databases: Vec::new(),
+        }
+    }
+}
+
 /// The session of a tab, or the attempt to open one. Dropping it closes the
 /// connection and drops every late answer.
 pub(super) struct Link {
@@ -1162,7 +1174,7 @@ fn database_menu(menu: PopupMenu, tab: &Entity<QueryTab>, cx: &App) -> PopupMenu
     })
 }
 
-fn scrolling(menu: PopupMenu) -> PopupMenu {
+pub(super) fn scrolling(menu: PopupMenu) -> PopupMenu {
     menu.scrollable(true).max_h(px(400.)).max_w(px(400.))
 }
 

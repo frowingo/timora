@@ -2,8 +2,8 @@
 //!
 //! They are drawn for a 24 by 24 grid in one colour, which the interface sets.
 
-use gpui_kit::component::Icon;
-use timora_core::DatabaseKind;
+use gpui_kit::{assets::IconName, component::Icon};
+use timora_core::{DatabaseKind, Folder};
 
 /// The icon of a connection. A new driver adds its own here; the general one is
 /// for those that do not exist yet.
@@ -37,7 +37,36 @@ pub fn database() -> Icon {
     icon(include_bytes!("../icons/database.svg"))
 }
 
-/// The icon of what a database contains.
+/// The icon of an object in this folder.
+pub fn object(folder: Folder) -> Icon {
+    match folder {
+        Folder::Tables | Folder::ExternalDataSources => table(DatabaseKind::SqlServer),
+        Folder::Collections => table(DatabaseKind::MongoDb),
+        Folder::Views => icon(include_bytes!("../icons/view.svg")),
+        Folder::Columns | Folder::Fields | Folder::Parameters => {
+            icon(include_bytes!("../icons/column.svg"))
+        }
+        Folder::Keys | Folder::AsymmetricKeys | Folder::SymmetricKeys | Folder::Certificates => {
+            key()
+        }
+        Folder::Indexes | Folder::Statistics => icon(include_bytes!("../icons/index.svg")),
+        Folder::Triggers | Folder::DatabaseTriggers => icon(include_bytes!("../icons/trigger.svg")),
+        Folder::Procedures
+        | Folder::TableFunctions
+        | Folder::ScalarFunctions
+        | Folder::AggregateFunctions => icon(include_bytes!("../icons/function.svg")),
+        Folder::Users | Folder::DatabaseRoles | Folder::ApplicationRoles => {
+            Icon::new(IconName::User)
+        }
+        _ => icon(include_bytes!("../icons/object.svg")),
+    }
+}
+
+pub fn key() -> Icon {
+    icon(include_bytes!("../icons/key.svg"))
+}
+
+/// The icon of a table or a collection.
 pub fn table(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/collection.svg")),

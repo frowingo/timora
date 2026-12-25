@@ -15,6 +15,7 @@ use crate::{
     testing::{Setup, Ui, click_at, container},
 };
 
+mod edit;
 mod mongo;
 mod past;
 mod tabs;
@@ -26,10 +27,15 @@ fn tabs(pane: &Entity<QueryPane>, cx: &App) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(index, tab)| match index == pane.active {
-            true => format!("[{}]", tab.view.read(cx).title()),
-            false => tab.view.read(cx).title().to_string(),
+            true => format!("[{}]", tab.view.title(cx)),
+            false => tab.view.title(cx).to_string(),
         })
         .collect()
+}
+
+fn text_of(tab: &OpenTab, cx: &App) -> String {
+    let query = tab.view.query().expect("a query");
+    query.read(cx).text(cx).to_string()
 }
 
 fn open_pane(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<QueryPane>) {
@@ -81,7 +87,7 @@ fn closing_the_last_tab_shows_the_start_screen(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input("SELECT 1", cx);
-        assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "SELECT 1");
+        assert_eq!(text_of(&pane.read(cx).tabs[0], cx), "SELECT 1");
 
         window.click(("close-query", 1usize), cx);
         window.render_frame(cx);
@@ -93,7 +99,7 @@ fn closing_the_last_tab_shows_the_start_screen(cx: &mut TestAppContext) {
         assert!(pane.read(cx).start_focus.is_focused(window));
         window.click("start-query", cx);
         assert_eq!(tabs(&pane, cx), ["[Query 1]"]);
-        assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "");
+        assert_eq!(text_of(&pane.read(cx).tabs[0], cx), "");
     })
     .expect("the window is open");
 }
@@ -111,7 +117,7 @@ fn each_tab_keeps_its_own_text(cx: &mut TestAppContext) {
             .read(cx)
             .tabs
             .iter()
-            .map(|tab| tab.view.read(cx).text(cx).to_string())
+            .map(|tab| text_of(tab, cx))
             .collect();
         assert_eq!(texts, ["first", "second"]);
     })

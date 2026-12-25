@@ -25,7 +25,7 @@ fn array(array: &RawArray) -> Result<Value, DriverError> {
     Ok(Value::Array(values.collect::<Result<_, _>>()?))
 }
 
-fn unreadable(_: impl std::error::Error) -> DriverError {
+pub(super) fn unreadable(_: impl std::error::Error) -> DriverError {
     DriverError::new(
         ErrorKind::Server,
         "A document has a value that Timora cannot read, such as text that is not UTF-8.",
@@ -89,6 +89,35 @@ pub(super) fn value(value: RawBsonRef<'_>) -> Result<Value, DriverError> {
             }
         }
     })
+}
+
+/// The name of the type of a null.
+pub(super) const NULL: &str = "null";
+
+/// The name of the type, as in `$type` of MongoDB, apart from `uuid`.
+pub(super) fn type_name(value: RawBsonRef<'_>) -> &'static str {
+    match value {
+        RawBsonRef::Null | RawBsonRef::Undefined => NULL,
+        RawBsonRef::Boolean(_) => "bool",
+        RawBsonRef::Int32(_) => "int",
+        RawBsonRef::Int64(_) => "long",
+        RawBsonRef::Double(_) => "double",
+        RawBsonRef::String(_) => "string",
+        RawBsonRef::Array(_) => "array",
+        RawBsonRef::Document(_) => "object",
+        RawBsonRef::Decimal128(_) => "decimal",
+        RawBsonRef::DateTime(_) => "date",
+        RawBsonRef::ObjectId(_) => "objectId",
+        RawBsonRef::Binary(binary) if binary.subtype == BinarySubtype::Uuid => "uuid",
+        RawBsonRef::Binary(_) => "binData",
+        RawBsonRef::RegularExpression(_) => "regex",
+        RawBsonRef::Timestamp(_) => "timestamp",
+        RawBsonRef::JavaScriptCode(_) | RawBsonRef::JavaScriptCodeWithScope(_) => "javascript",
+        RawBsonRef::Symbol(_) => "symbol",
+        RawBsonRef::MaxKey => "maxKey",
+        RawBsonRef::MinKey => "minKey",
+        RawBsonRef::DbPointer(_) => "dbPointer",
+    }
 }
 
 /// A value in Extended JSON: an object with only this field.

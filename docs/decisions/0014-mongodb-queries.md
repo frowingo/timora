@@ -31,4 +31,7 @@ This is a rule of Timora, not a protection on the server: use a user with the ro
 `mongo.rs`. A writing one also has to change `Driver::only_reads`, which is always
 true for MongoDB today.
 
-**Revisit when** users ask to edit documents or need more of the shell.
+**Editing.** "Edit Data" does write, through calls of its own and not through a query.
+See [decision 17](0017-editing-rows.md).
+
+**Revisit when** users need more of the shell.

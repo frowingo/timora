@@ -69,23 +69,25 @@ fn wait_for_cancel(setup: &Setup, ui: &Ui, request: &str, cx: &mut TestAppContex
 fn expand_tables(ui: &Ui, cx: &mut TestAppContext) {
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
 }
 
 /// A schema is named only if it is not the default one.
-const WITHOUT_COUNTS: [&str; 6] = [
+const WITHOUT_COUNTS: [&str; 7] = [
     "server, connected",
     "archive",
     "shop",
+    "Tables",
     "customers",
     "orders",
     "sales.leads",
 ];
 
-const WITH_COUNTS: [&str; 6] = [
+const WITH_COUNTS: [&str; 7] = [
     "server, connected",
     "archive",
     "shop",
+    "Tables",
     "customers, ~12 rows",
     "orders, ~1,234,567 rows",
     "sales.leads, ~3 rows",
@@ -120,10 +122,18 @@ fn the_keyboard_expands_and_refreshes(cx: &mut TestAppContext) {
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
 
-    ui.with(cx, |window, cx| window.press("down", cx));
-    ui.with(cx, |window, cx| window.press("right", cx));
+    for _ in 0..2 {
+        ui.with(cx, |window, cx| window.press("down", cx));
+        ui.with(cx, |window, cx| window.press("right", cx));
+    }
     ui.wait_for_rows(
-        &["server, connected", "archive", "old, ~7 rows", "shop"],
+        &[
+            "server, connected",
+            "archive",
+            "Tables",
+            "old, ~7 rows",
+            "shop",
+        ],
         cx,
     );
 
@@ -133,6 +143,7 @@ fn the_keyboard_expands_and_refreshes(cx: &mut TestAppContext) {
         &[
             "server, connected",
             "archive",
+            "Tables",
             "new.table, ~1 rows",
             "old, ~7 rows",
             "shop",
@@ -149,11 +160,12 @@ fn tables_with_the_same_name_are_told_apart_and_sorted(cx: &mut TestAppContext) 
     add_table(&setup, "archive", "dbo", "Batches", 3);
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
-    ui.click_row("archive", cx);
+    ui.open_tables("archive", cx);
     ui.wait_for_rows(
         &[
             "server, connected",
             "archive",
+            "Tables",
             "Audit.old, ~1 rows",
             "Batches, ~3 rows",
             "jobs.old, ~2 rows",
@@ -171,8 +183,8 @@ fn a_database_without_tables_says_so(cx: &mut TestAppContext) {
 
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "shop"], cx);
-    ui.click_row("shop", cx);
-    ui.wait_for_rows(&["server, connected", "shop", "No tables"], cx);
+    ui.open_tables("shop", cx);
+    ui.wait_for_rows(&["server, connected", "shop", "Tables", "No tables"], cx);
 }
 
 #[gpui_kit::test]
@@ -187,15 +199,15 @@ fn slow_counts_delay_neither_the_tables_nor_the_next_list(cx: &mut TestAppContex
     });
 
     // The session does one thing at a time, so the count has to give way.
-    ui.click_row("archive", cx);
+    ui.open_tables("archive", cx);
     let mut rows = WITHOUT_COUNTS.to_vec();
-    rows.insert(2, "old");
+    rows.splice(2..2, ["Tables", "old"]);
     ui.wait_for_rows(&rows, cx);
     wait_for_cancel(&setup, &ui, "counts shop", cx);
 
     release(&setup, "counts shop");
     let mut rows = WITH_COUNTS.to_vec();
-    rows.insert(2, "old, ~7 rows");
+    rows.splice(2..2, ["Tables", "old, ~7 rows"]);
     ui.wait_for_rows(&rows, cx);
 }
 
@@ -225,9 +237,15 @@ fn a_failed_list_can_be_retried(cx: &mut TestAppContext) {
 
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(
-        &["server, connected", "archive", "shop", "Couldn’t load"],
+        &[
+            "server, connected",
+            "archive",
+            "shop",
+            "Tables",
+            "Couldn’t load",
+        ],
         cx,
     );
     assert!(ui.has("explorer-problem", cx));
@@ -254,6 +272,7 @@ fn refreshing_keeps_what_is_expanded_and_drops_what_is_gone(cx: &mut TestAppCont
         &[
             "server, connected",
             "shop",
+            "Tables",
             "customers, ~12 rows",
             "orders, ~1,234,567 rows",
             "returns, ~5 rows",
@@ -274,8 +293,11 @@ fn a_late_answer_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
 
     hold(&setup, "tables shop");
-    ui.click_row("shop", cx);
-    ui.wait_for_rows(&["server, connected", "archive", "shop", "Loading"], cx);
+    ui.open_tables("shop", cx);
+    ui.wait_for_rows(
+        &["server, connected", "archive", "shop", "Tables", "Loading"],
+        cx,
+    );
     ui.wait_until("the first request", cx, |_| {
         setup.driver.state().asked.contains(&"tables shop".into())
     });
@@ -283,7 +305,7 @@ fn a_late_answer_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
     wait_for_cancel(&setup, &ui, "tables shop", cx);
     assert_eq!(
         ui.rows(cx),
-        ["server, connected", "archive", "shop", "Loading"]
+        ["server, connected", "archive", "shop", "Tables", "Loading"]
     );
 
     release(&setup, "tables shop");
@@ -296,18 +318,21 @@ fn a_slow_list_can_be_cancelled(cx: &mut TestAppContext) {
     hold(&setup, "tables shop");
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_until("the request", cx, |_| {
         setup.driver.state().asked.contains(&"tables shop".into())
     });
 
     ui.click("cancel-loading", cx);
-    assert_eq!(ui.rows(cx), ["server, connected", "archive", "shop"]);
+    assert_eq!(
+        ui.rows(cx),
+        ["server, connected", "archive", "shop", "Tables"]
+    );
     wait_for_cancel(&setup, &ui, "tables shop", cx);
 
     // The connection still works.
     release(&setup, "tables shop");
-    ui.click_row("shop", cx);
+    ui.click_row("Tables", cx);
     ui.wait_for_rows(&WITH_COUNTS, cx);
 }
 
@@ -446,7 +471,7 @@ fn lists_what_sql_server_contains(cx: &mut TestAppContext) {
         }
     };
     ui.wait_until("the databases", cx, shows("explorer test"));
-    ui.click_row("explorer test", cx);
+    ui.open_tables("explorer test", cx);
     ui.wait_until(
         "the tables with estimates",
         cx,
@@ -513,7 +538,7 @@ fn a_lost_connection_comes_back_with_the_new_details(cx: &mut TestAppContext) {
     ui.click("save-connection", cx);
 
     setup.driver.state().cut = true;
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(&["other", "Connection lost"], cx);
     ui.choose(&saved, "Connect", cx);
     ui.wait_for_rows(&["other, connected", "archive", "shop"], cx);
@@ -538,11 +563,12 @@ fn setup_separate(database: &str, cx: &mut TestAppContext) -> (Setup, Ui) {
     (setup, ui)
 }
 
-const SEPARATE_SHOP: [&str; 6] = [
+const SEPARATE_SHOP: [&str; 7] = [
     "server, connected",
     "archive",
     "master",
     "shop",
+    "Tables",
     "customers, ~12 rows",
     "sales.leads, ~3 rows",
 ];
@@ -560,7 +586,7 @@ fn on_azure_each_opened_database_has_a_connection(cx: &mut TestAppContext) {
     ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
     assert_eq!(asked(&setup), ["connect master", "databases"]);
 
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(&SEPARATE_SHOP, cx);
     assert_eq!(
         asked(&setup),
@@ -593,16 +619,17 @@ fn on_azure_a_refused_database_does_not_stop_the_others(cx: &mut TestAppContext)
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
 
-    ui.click_row("archive", cx);
+    ui.open_tables("archive", cx);
     let refused = [
         "server, connected",
         "archive",
+        "Tables",
         "Sign-in failed",
         "master",
         "shop",
     ];
     ui.wait_for_rows(&refused, cx);
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(&[refused.as_slice(), &SEPARATE_SHOP[4..]].concat(), cx);
 
     setup.driver.state().failing.clear();
@@ -611,9 +638,11 @@ fn on_azure_a_refused_database_does_not_stop_the_others(cx: &mut TestAppContext)
         &[
             "server, connected",
             "archive",
+            "Tables",
             "old, ~7 rows",
             "master",
             "shop",
+            "Tables",
             "customers, ~12 rows",
             "sales.leads, ~3 rows",
         ],
@@ -628,8 +657,8 @@ fn on_azure_connecting_to_a_database_can_be_cancelled(cx: &mut TestAppContext) {
     ui.click_row("server", cx);
     let closed = ["server, connected", "archive", "master", "shop"];
     ui.wait_for_rows(&closed, cx);
-    ui.click_row("shop", cx);
-    ui.wait_for_rows(&[closed.as_slice(), &["Connecting"]].concat(), cx);
+    ui.open_tables("shop", cx);
+    ui.wait_for_rows(&[closed.as_slice(), &["Tables", "Connecting"]].concat(), cx);
     let waiting = |count| {
         let waiting = Arc::clone(&setup.driver.waiting);
         move |_: &mut gpui_kit::Window| waiting.load(Ordering::SeqCst) == count
@@ -638,7 +667,7 @@ fn on_azure_connecting_to_a_database_can_be_cancelled(cx: &mut TestAppContext) {
 
     ui.click("cancel-loading", cx);
 
-    ui.wait_for_rows(&closed, cx);
+    ui.wait_for_rows(&[closed.as_slice(), &["Tables"]].concat(), cx);
     ui.wait_until("the attempt to stop", cx, waiting(0));
 }
 
@@ -647,12 +676,12 @@ fn on_azure_a_lost_connection_to_a_database_is_opened_again(cx: &mut TestAppCont
     let (setup, ui) = setup_separate("", cx);
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(&SEPARATE_SHOP, cx);
 
     setup.driver.state().cut = true;
     ui.click("refresh", cx);
-    ui.wait_for_rows(&[&SEPARATE_SHOP[..4], &["Connection lost"]].concat(), cx);
+    ui.wait_for_rows(&[&SEPARATE_SHOP[..5], &["Connection lost"]].concat(), cx);
     ui.click("retry", cx);
     ui.wait_for_rows(&SEPARATE_SHOP, cx);
 }
@@ -669,7 +698,7 @@ fn on_azure_all_databases_are_listed_next_to_the_saved_one(cx: &mut TestAppConte
     wait_for_sessions(&setup, &ui, 1, cx);
 
     // It is open already.
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_until("the tables", cx, |_| {
         setup.driver.state().asked == ["tables shop", "counts shop"]
     });
@@ -685,15 +714,127 @@ fn on_azure_a_user_of_one_database_sees_that_one(cx: &mut TestAppContext) {
         ui.label("explorer-problem", cx).as_deref(),
         Some("Other databases are not listed")
     );
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_for_rows(
         &[
             "server, connected",
             "shop",
+            "Tables",
             "customers, ~12 rows",
             "sales.leads, ~3 rows",
         ],
         cx,
     );
     wait_for_sessions(&setup, &ui, 1, cx);
+}
+
+#[gpui_kit::test]
+fn folders_show_what_else_a_database_contains(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    {
+        let mut state = setup.driver.state();
+        state.many_folders = true;
+        let objects = &mut state.objects;
+        objects.insert("shop Views".into(), vec![("recent", "")]);
+        objects.insert("shop Users".into(), vec![("reader", "sql user")]);
+        objects.insert(
+            "shop dbo.orders Columns".into(),
+            // Not in the order of the alphabet.
+            vec![("id", "int, primary key"), ("at", "date")],
+        );
+    }
+    let (setup, ui, _) = setup_with(setup, "server", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
+    asked(&setup);
+    ui.click_row("shop", cx);
+    let folders = ["Tables", "Views", "Security"];
+    let closed = [
+        &["server, connected", "archive", "shop"],
+        folders.as_slice(),
+    ]
+    .concat();
+    assert_eq!(ui.rows(cx), closed);
+    ui.click_row("Security", cx);
+    assert_eq!(ui.rows(cx)[6..], ["Users"]);
+    assert!(asked(&setup).is_empty(), "every database has these");
+
+    ui.click_row("Users", cx);
+    ui.wait_for_rows(
+        &[closed.as_slice(), &["Users", "reader, sql user"]].concat(),
+        cx,
+    );
+    ui.click_row("Security", cx);
+    ui.click_row("Views", cx);
+    ui.wait_until("the view", cx, |_| {
+        setup.driver.state().asked.contains(&"shop Views".into())
+    });
+    let views = [&closed[..5], &["recent", "Security"]].concat();
+    ui.wait_for_rows(&views, cx);
+    ui.click_row("Views", cx);
+
+    ui.click_row("Tables", cx);
+    ui.wait_until("the counts", cx, |window| {
+        let rows = window.find_all_by_role(gpui_kit::Role::TreeItem);
+        rows.iter()
+            .any(|row| row.label() == Some("orders, ~1,234,567 rows"))
+    });
+    ui.click_row("orders", cx);
+    ui.click_row("Columns", cx);
+    let shown = [
+        "server, connected",
+        "archive",
+        "shop",
+        "Tables",
+        "customers, ~12 rows",
+        "orders, ~1,234,567 rows",
+        "Columns",
+        "id, int, primary key",
+        "at, date",
+        "Keys",
+        "sales.leads, ~3 rows",
+        "Views",
+        "Security",
+    ];
+    ui.wait_for_rows(&shown, cx);
+    ui.click_row("Keys", cx);
+    ui.wait_for_rows(
+        &[&shown[..10], &["Nothing here"], &shown[10..]].concat(),
+        cx,
+    );
+    ui.click_row("Keys", cx);
+
+    // A table that is gone takes with it what was below.
+    setup
+        .driver
+        .state()
+        .databases
+        .get_mut("shop")
+        .unwrap()
+        .remove("dbo");
+    ui.click_row("Tables", cx);
+    ui.click_row("Tables", cx);
+    ui.click("refresh", cx);
+    ui.wait_for_rows(
+        &[&shown[..4], &["sales.leads, ~3 rows", "Views", "Security"]].concat(),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn a_table_has_a_menu(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup("server", cx);
+    expand_tables(&ui, cx);
+    ui.wait_for_rows(&WITH_COUNTS, cx);
+    let menu = format!(
+        "menu-{}/\"shop\"/Tables/Some(\"sales\")/\"leads\"",
+        saved.id
+    );
+    ui.pick(gpui_kit::SharedString::from(menu), "Select Top 100", cx);
+    ui.wait_until("the query", cx, |_| {
+        let query = "query columns id\nrow 1\nprint sales.leads";
+        setup.driver.state().asked.contains(&query.into())
+    });
+    // Opening the menu does not also expand the table.
+    assert_eq!(ui.rows(cx), WITH_COUNTS);
 }

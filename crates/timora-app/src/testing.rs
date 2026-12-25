@@ -23,9 +23,10 @@ use gpui_kit::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
-    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
-    DriverError, DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, Reach, RowCount,
-    ServerMessage, Table, TableRowCount, Value,
+    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject,
+    Driver, DriverError, DriverRuntime, EditableRows, ErrorKind, Filter, Folder, FolderParent,
+    QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest, Saved, ServerMessage,
+    Table, TableDesign, TableRowCount, Value,
 };
 use timora_drivers::{MongoDb, SqlServer};
 use tokio_util::sync::CancellationToken;
@@ -160,7 +161,8 @@ impl Passwords for MemoryPasswords {
 /// connection, and `wait` with a name that can be held.
 ///
 /// Requests are named `query` with the text, `use shop`, `databases`, `tables shop` and
-/// `counts shop`.
+/// `counts shop`. A list of other objects is named `shop Views`, or `shop dbo.orders Columns`
+/// below a table.
 #[derive(Default)]
 pub struct FakeDriver {
     /// Attempts to reach the host `silent` that are still waiting.
@@ -174,8 +176,18 @@ pub struct FakeDriver {
 pub struct FakeState {
     /// Tables with their estimates, by database and schema.
     pub databases: BTreeMap<String, BTreeMap<String, Vec<(String, u64)>>>,
+    /// Database folders other than the tables, and folders below a table.
+    pub many_folders: bool,
+    /// Names and details, by the name of the request.
+    pub objects: HashMap<String, Vec<(&'static str, &'static str)>>,
     /// Requests that wait until they are taken out of here or cancelled.
     pub held: HashSet<String>,
+    /// What `rows` and `design` answer.
+    pub rows: Option<EditableRows>,
+    pub design: Option<TableDesign>,
+    /// Every attempt to save, and how the next ends. It ends well without one.
+    pub saves: Vec<RowChanges>,
+    pub save_ends: Option<Saved>,
     pub failing: HashMap<String, String>,
     /// Like Azure SQL Database: a connection sees only its own database, and
     /// only `master` lists them all. Connecting is then the request
@@ -234,6 +246,21 @@ impl Driver for FakeDriver {
     /// `change` counts how often it ran.
     fn only_reads(&self, query: &str) -> bool {
         !query.contains("change")
+    }
+
+    fn folders(&self, parent: FolderParent) -> &'static [Folder] {
+        match (parent, self.state().many_folders) {
+            (FolderParent::Database, true) => &[Folder::Tables, Folder::Views, Folder::Security],
+            (FolderParent::Database, false) => &[Folder::Tables],
+            (FolderParent::Folder(Folder::Security), _) => &[Folder::Users],
+            (FolderParent::ObjectIn(Folder::Tables), true) => &[Folder::Columns, Folder::Keys],
+            _ => &[],
+        }
+    }
+
+    fn browse(&self, table: &Table) -> Option<String> {
+        let name = table.label(Some("dbo"));
+        Some(format!("columns id\nrow 1\nprint {name}"))
     }
 
     /// The real one, because it needs no server.
@@ -392,6 +419,74 @@ impl Connection for FakeConnection {
             .into_iter()
             .map(|(table, _)| table)
             .collect())
+    }
+
+    async fn list_objects(
+        &mut self,
+        database: &str,
+        owner: Option<&Table>,
+        folder: Folder,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<DbObject>, DriverError> {
+        let owner = owner.map(|owner| format!("{} ", owner.label(None)));
+        let owner = owner.unwrap_or_default();
+        let name = format!("{database} {owner}{folder:?}");
+        self.ask(name.clone(), cancel).await?;
+        self.check(database)?;
+        let state = self.state.lock().unwrap();
+        let objects = state.objects.get(&name).into_iter().flatten();
+        let object = |(name, detail): &(&str, &str)| DbObject {
+            schema: None,
+            name: (*name).into(),
+            detail: (*detail).into(),
+        };
+        Ok(objects.map(object).collect())
+    }
+
+    async fn describe_table(
+        &mut self,
+        database: &str,
+        table: &Table,
+        cancel: &CancellationToken,
+    ) -> Result<TableDesign, DriverError> {
+        let name = format!("design {database} {}", table.label(None));
+        self.ask(name, cancel).await?;
+        Ok(self.state.lock().unwrap().design.clone().unwrap())
+    }
+
+    async fn read_rows(
+        &mut self,
+        request: &RowsRequest,
+        cancel: &CancellationToken,
+    ) -> Result<EditableRows, DriverError> {
+        let filter = request.filter.as_ref().map(|filter| {
+            let Filter {
+                column,
+                comparison,
+                value,
+            } = filter;
+            format!(" {column} {comparison:?} {value}")
+        });
+        let (table, limit) = (request.table.label(None), request.limit);
+        let filter = filter.unwrap_or_default();
+        self.ask(format!("rows {table} {limit}{filter}"), cancel)
+            .await?;
+        Ok(self.state.lock().unwrap().rows.clone().unwrap())
+    }
+
+    async fn save_rows(&mut self, changes: &RowChanges, cancel: &CancellationToken) -> Saved {
+        if let Err(error) = self.ask("save".into(), cancel).await {
+            return Saved {
+                count: 0,
+                error: Some(error),
+            };
+        }
+        let mut state = self.state.lock().unwrap();
+        state.saves.push(changes.clone());
+        state.save_ends.take().unwrap_or(Saved {
+            count: changes.changes.len(),
+            error: None,
+        })
     }
 
     async fn estimate_row_counts(
@@ -622,6 +717,19 @@ impl Ui {
                 label.split(", ").next() == Some(name)
             });
             let center = row.expect(name).bounds().center();
+            click_at(center, window, cx);
+        });
+    }
+
+    /// Expands a database of the explorer and the folder with its tables.
+    pub fn open_tables(&self, database: &str, cx: &mut TestAppContext) {
+        self.click_row(database, cx);
+        self.with(cx, |window, cx| {
+            let rows = window.find_all_by_role(gpui_kit::Role::TreeItem);
+            let mut rows = rows.iter().skip_while(|row| row.label() != Some(database));
+            let folder = rows.nth(1).expect("no folders");
+            assert!(matches!(folder.label(), Some("Tables" | "Collections")));
+            let center = folder.bounds().center();
             click_at(center, window, cx);
         });
     }

@@ -10,8 +10,8 @@ use gpui_kit::{AppContext as _, Context, SharedString, Task, actions};
 use secrecy::SecretString;
 use timora_core::{
     Answer, Capabilities, ConnectionOptions, ConnectionString, DatabaseKind, Driver, DriverError,
-    DriverRuntime, ErrorKind, EventKind, Events, Highlighter, MongoDbSettings, QueryLanguage,
-    RequestHandle, Session, Table,
+    DriverRuntime, ErrorKind, EventKind, Events, Folder, FolderParent, Highlighter,
+    MongoDbSettings, QueryLanguage, RequestHandle, Session, Table,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -205,6 +205,12 @@ impl Connections {
     }
 
     /// A query that shows what is in a table, if the interface should offer it.
+    /// The folders at a place of such a database.
+    pub fn folders(&self, kind: DatabaseKind, parent: FolderParent) -> &'static [Folder] {
+        self.driver(kind)
+            .map_or(&[], |driver| driver.folders(parent))
+    }
+
     pub fn browse(&self, kind: DatabaseKind, table: &Table) -> Option<String> {
         self.driver(kind)?.browse(table)
     }

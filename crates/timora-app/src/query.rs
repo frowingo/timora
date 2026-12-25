@@ -15,6 +15,7 @@ mod result;
 mod start;
 mod status;
 mod tab;
+mod table_tab;
 mod text_file;
 
 use std::{collections::HashSet, fs, path::PathBuf};
@@ -43,15 +44,19 @@ use gpui_kit::{
 
 use crate::{
     connections::{Connections, SavedConnection},
-    explorer::Browse,
+    explorer::{Browse, Show},
     history::PastQuery,
+    icons,
 };
+
+use timora_core::DatabaseKind;
 
 use document::{Opened, ReadFile};
 use export::Unfinished;
 use kept::{Keeper, Tabs};
 use status::RunStatus;
 use tab::{Origin, QueryTab, TabEvent, Target};
+use table_tab::{Aspect, Shown, TableTab};
 
 pub use kept::{Restored, TabFolder};
 
@@ -99,6 +104,7 @@ pub fn see_drags() -> impl IntoElement {
 
 /// Ending the app does not wait for exports.
 pub fn init(cx: &mut App) {
+    table_tab::init(cx);
     cx.on_app_quit(|cx| {
         cx.default_global::<Unfinished>().remove();
         async {}
@@ -149,9 +155,82 @@ pub enum PaneEvent {
 impl EventEmitter<PaneEvent> for QueryPane {}
 
 struct OpenTab {
-    view: Entity<QueryTab>,
+    view: TabView,
     /// The tab bar shows which queries run.
-    _changes: [Subscription; 2],
+    _changes: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+enum TabView {
+    Query(Entity<QueryTab>),
+    Table(Entity<TableTab>),
+}
+
+impl TabView {
+    fn query(&self) -> Option<&Entity<QueryTab>> {
+        match self {
+            Self::Query(tab) => Some(tab),
+            Self::Table(_) => None,
+        }
+    }
+
+    fn number(&self, cx: &App) -> usize {
+        match self {
+            Self::Query(tab) => tab.read(cx).number(),
+            Self::Table(tab) => tab.read(cx).number(),
+        }
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Query(tab) => tab.read(cx).title(),
+            Self::Table(tab) => tab.read(cx).title(),
+        }
+    }
+
+    fn origin(&self, cx: &App) -> Origin {
+        match self {
+            Self::Query(tab) => tab.read(cx).origin(),
+            Self::Table(tab) => tab.read(cx).origin(),
+        }
+    }
+
+    fn is_running(&self, cx: &App) -> bool {
+        match self {
+            Self::Query(tab) => tab.read(cx).is_running(),
+            Self::Table(tab) => tab.read(cx).is_running(),
+        }
+    }
+
+    /// Whether the tab bar marks it as not saved.
+    fn is_changed(&self, cx: &App) -> bool {
+        match self {
+            Self::Query(tab) => tab.read(cx).document.is_changed(),
+            Self::Table(tab) => tab.read(cx).has_unsaved_rows(cx),
+        }
+    }
+
+    /// Whether closing it would lose something.
+    fn has_unsaved_work(&self, cx: &App) -> bool {
+        match self {
+            Self::Query(tab) => tab.read(cx).has_unsaved_text(cx),
+            Self::Table(tab) => tab.read(cx).has_unsaved_rows(cx),
+        }
+    }
+
+    fn cancel(&self, cx: &mut App) {
+        match self {
+            Self::Query(tab) => tab.update(cx, |tab, cx| tab.cancel(cx)),
+            Self::Table(tab) => tab.update(cx, |tab, cx| tab.cancel(cx)),
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Query(tab) => tab.update(cx, |tab, cx| tab.focus(window, cx)),
+            Self::Table(tab) => tab.update(cx, |tab, cx| tab.focus(window, cx)),
+        }
+    }
 }
 
 /// What is at a path that the user chose.
@@ -204,7 +283,7 @@ impl QueryPane {
 
     fn add(&mut self, view: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(OpenTab {
-            _changes: [
+            _changes: vec![
                 cx.observe(&view, |this, _, cx| {
                     this.name_tabs(cx);
                     this.keep(cx);
@@ -216,9 +295,19 @@ impl QueryPane {
                     TabEvent::ShowJson(json) => this.show_json(json.clone(), window, cx),
                 }),
             ],
-            view,
+            view: TabView::Query(view),
         });
         self.name_tabs(cx);
+    }
+
+    fn queries(&self) -> impl Iterator<Item = &Entity<QueryTab>> {
+        self.tabs.iter().filter_map(|tab| tab.view.query())
+    }
+
+    /// The position of the first query that is so.
+    fn find_query(&self, is: impl Fn(&Entity<QueryTab>) -> bool) -> Option<usize> {
+        let mut tabs = self.tabs.iter();
+        tabs.position(|tab| tab.view.query().is_some_and(&is))
     }
 
     /// Gives every tab without a file the lowest number that is free for its
@@ -226,7 +315,7 @@ impl QueryPane {
     fn name_tabs(&self, cx: &mut Context<Self>) {
         let mut taken = HashSet::new();
         let mut unnamed = Vec::new();
-        for OpenTab { view, .. } in &self.tabs {
+        for view in self.queries() {
             let tab = view.read(cx);
             let word = (!tab.has_file()).then(|| tab.document.kind.untitled());
             match (tab.named, word) {
@@ -250,10 +339,13 @@ impl QueryPane {
 
     /// Hands over the tabs as they are now, to be written soon.
     fn keep(&self, cx: &mut Context<Self>) {
-        let tabs = self.tabs.iter().map(|tab| tab.view.read(cx).kept(cx));
+        let tabs: Vec<_> = self.queries().map(|tab| tab.read(cx).kept(cx)).collect();
+        let before = self.tabs.iter().take(self.active);
+        let before = before.filter(|tab| tab.view.query().is_some()).count();
         let tabs = Tabs {
-            tabs: tabs.collect(),
-            active: self.active,
+            // The tab of a table is not kept.
+            active: before.min(tabs.len().saturating_sub(1)),
+            tabs,
         };
         self.keeper.update(cx, |keeper, cx| keeper.keep(tabs, cx));
     }
@@ -269,27 +361,41 @@ impl QueryPane {
     /// Stops everything that runs, when the window closes.
     pub fn cancel_all(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
-            tab.view.update(cx, |tab, cx| tab.cancel(cx));
+            tab.view.cancel(cx);
         }
     }
 
     /// Whether quitting without the kept tabs would lose text.
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
+        let mut tabs = self.queries();
+        tabs.any(|tab| tab.read(cx).has_unsaved_text(cx))
+    }
+
+    /// Goes to a table with changes that are not in the database, if there is one.
+    /// They are not kept for the next start.
+    pub fn show_unsaved_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut tabs = self.tabs.iter();
-        tabs.any(|tab| tab.view.read(cx).has_unsaved_text(cx))
+        let index = tabs.position(|tab| match &tab.view {
+            TabView::Table(tab) => tab.read(cx).has_unsaved_rows(cx),
+            TabView::Query(_) => false,
+        });
+        if let Some(index) = index {
+            self.activate(index, window, cx);
+        }
+        index.is_some()
     }
 
     fn position(&self, number: usize, cx: &App) -> Option<usize> {
         let mut tabs = self.tabs.iter();
-        tabs.position(|tab| tab.view.read(cx).number() == number)
+        tabs.position(|tab| tab.view.number(cx) == number)
     }
 
     /// Opens an empty query in a new tab and focuses it. It uses the connection
     /// of the active one.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (number, connections) = (self.next_number(), self.connections.clone());
-        let from = match self.active() {
-            Some(tab) => tab.read(cx).origin(),
+        let from = match self.active_tab() {
+            Some(tab) => tab.origin(cx),
             None => self.last_origin.clone(),
         };
         let view = cx.new(|cx| QueryTab::new(number, from, connections, window, cx));
@@ -307,12 +413,11 @@ impl QueryPane {
 
     /// Goes to the tab without a file that has exactly this text, if there is one.
     fn go_to(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let same = |tab: &OpenTab| {
-            let tab = tab.view.read(cx);
+        let index = self.find_query(|tab| {
+            let tab = tab.read(cx);
             let shown = tab.editor.read(cx).text();
             !tab.has_file() && shown.len() == text.len() && *shown == text
-        };
-        let index = self.tabs.iter().position(same);
+        });
         if let Some(index) = index {
             self.activate(index, window, cx);
         }
@@ -321,8 +426,7 @@ impl QueryPane {
 
     /// Opens a query that ran before, without running it.
     pub fn reopen(&mut self, query: &PastQuery, window: &mut Window, cx: &mut Context<Self>) {
-        let same = |tab: &OpenTab| tab.view.read(cx).shows(query, cx);
-        if let Some(index) = self.tabs.iter().position(same) {
+        if let Some(index) = self.find_query(|tab| tab.read(cx).shows(query, cx)) {
             self.activate(index, window, cx);
             return;
         }
@@ -354,6 +458,43 @@ impl QueryPane {
 
     /// Opens a tab that shows what is in a table.
     pub fn browse(&mut self, browse: &Browse, window: &mut Window, cx: &mut Context<Self>) {
+        let aspect = match &browse.show {
+            Show::Rows(query) => return self.browse_rows(browse, query.clone(), window, cx),
+            Show::Design => Aspect::Design,
+            Show::Editor => Aspect::Rows,
+        };
+        let shown = Shown {
+            connection: browse.connection.clone(),
+            database: browse.database.clone(),
+            table: browse.table.clone(),
+            name: browse.name.clone(),
+            aspect,
+        };
+        let mut tabs = self.tabs.iter();
+        let open = tabs.position(|tab| match &tab.view {
+            TabView::Table(tab) => tab.read(cx).shows(&shown),
+            TabView::Query(_) => false,
+        });
+        if let Some(index) = open {
+            self.activate(index, window, cx);
+            return;
+        }
+        let (number, connections) = (self.next_number(), self.connections.clone());
+        let view = cx.new(|cx| TableTab::new(number, shown, connections, window, cx));
+        self.tabs.push(OpenTab {
+            _changes: vec![cx.observe(&view, |_, _, cx| cx.notify())],
+            view: TabView::Table(view),
+        });
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    fn browse_rows(
+        &mut self,
+        browse: &Browse,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_empty(window, cx);
         let Some(tab) = self.active().cloned() else {
             return;
@@ -362,7 +503,6 @@ impl QueryPane {
             connection: browse.connection.clone(),
             database: Some(browse.database.clone().into()),
         };
-        let query = browse.query.clone();
         tab.update(cx, |tab, cx| {
             tab.start(target, query, window, cx);
             tab.focus(window, cx);
@@ -480,7 +620,7 @@ impl QueryPane {
     }
 
     fn shown_paths(&self, cx: &App) -> Vec<(usize, PathBuf)> {
-        let tabs = self.tabs.iter().map(|tab| tab.view.read(cx));
+        let tabs = self.queries().map(|tab| tab.read(cx));
         tabs.filter_map(|tab| Some((tab.number(), tab.document.path()?.to_owned())))
             .collect()
     }
@@ -504,6 +644,9 @@ impl QueryPane {
         if window.has_active_dialog(cx) {
             return;
         }
+        if let Some(TabView::Table(tab)) = self.active_tab() {
+            tab.update(cx, |tab, cx| tab.save(window, cx).detach());
+        }
         self.update_active(cx, |tab, cx| tab.save(elsewhere, window, cx).detach());
     }
 
@@ -512,18 +655,23 @@ impl QueryPane {
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active() {
-            let number = tab.read(cx).number();
+        if let Some(tab) = self.active_tab() {
+            let number = tab.number(cx);
             self.ask_to_close(number, window, cx);
         }
     }
 
     pub fn run_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(TabView::Table(tab)) = self.active_tab() {
+            tab.update(cx, |tab, cx| tab.reload(window, cx));
+        }
         self.update_active(cx, |tab, cx| tab.run(window, cx));
     }
 
     pub fn cancel_active(&mut self, cx: &mut Context<Self>) {
-        self.update_active(cx, |tab, cx| tab.cancel(cx));
+        if let Some(tab) = self.active_tab().cloned() {
+            tab.cancel(cx);
+        }
     }
 
     /// `None` if the active tab has no place for results.
@@ -537,7 +685,10 @@ impl QueryPane {
 
     /// Where the active tab runs.
     pub fn active_place(&self, cx: &App) -> Option<Place> {
-        self.active()?.read(cx).place()
+        match self.active_tab()? {
+            TabView::Query(tab) => tab.read(cx).place(),
+            TabView::Table(tab) => Some(tab.read(cx).place()),
+        }
     }
 
     /// How the last run of the active tab went.
@@ -571,20 +722,26 @@ impl QueryPane {
         &'a self,
         cx: &'a gpui_kit::App,
     ) -> impl Iterator<Item = &'a SavedConnection> {
-        self.tabs
-            .iter()
-            .filter_map(|tab| tab.view.read(cx).connected())
+        self.tabs.iter().filter_map(|tab| match &tab.view {
+            TabView::Query(tab) => tab.read(cx).connected(),
+            TabView::Table(tab) => tab.read(cx).connected(),
+        })
     }
 
     /// Gives the focus to the text of the active tab, or to the start screen.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active() {
-            Some(tab) => tab.update(cx, |tab, cx| tab.focus(window, cx)),
+        match self.active_tab() {
+            Some(tab) => tab.focus(window, cx),
             None => self.start_focus.focus(window, cx),
         }
     }
 
+    /// The active tab, if it is one with text.
     fn active(&self) -> Option<&Entity<QueryTab>> {
+        self.active_tab()?.query()
+    }
+
+    fn active_tab(&self) -> Option<&TabView> {
         self.tabs.get(self.active).map(|tab| &tab.view)
     }
 
@@ -593,7 +750,7 @@ impl QueryPane {
         let Some(index) = self.position(number, cx) else {
             return;
         };
-        self.last_origin = self.tabs.remove(index).view.read(cx).origin();
+        self.last_origin = self.tabs.remove(index).view.origin(cx);
         let active = active_after_close(self.active, index, self.tabs.len());
         self.activate(active, window, cx);
     }
@@ -611,12 +768,13 @@ impl QueryPane {
             .tabs
             .iter()
             .map(|tab| {
-                let tab = tab.view.read(cx);
-                let changed = tab.document.is_changed();
-                (tab.number(), tab.title(), changed, tab.is_running())
+                let tab = &tab.view;
+                let is_table = tab.query().is_none();
+                let about = (tab.number(cx), tab.title(cx), is_table);
+                (about, tab.is_changed(cx), tab.is_running(cx))
             })
             .collect();
-        let active = self.active().map(|tab| tab.read(cx).number());
+        let active = self.active_tab().map(|tab| tab.number(cx));
         TabBar::new("query-tabs")
             .h(rems(2.375))
             .flex_shrink_0()
@@ -624,44 +782,51 @@ impl QueryPane {
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.activate(*index, window, cx);
             }))
-            .children(tabs.into_iter().map(|(number, title, changed, running)| {
-                let close = format!("Close {title}");
-                let active = active == Some(number);
-                Tab::new()
-                    .min_h(rems(2.375))
-                    .label(title.clone())
-                    .when(changed, |tab| tab.aria_label(format!("{title}, unsaved")))
-                    .when(active, |tab| tab.font_semibold())
-                    .prefix(
-                        h_flex().pl_3().child(match running {
-                            true => Spinner::new().xsmall().into_any_element(),
-                            false => Icon::new(IconName::FileText)
-                                .small()
-                                .when(active, |icon| icon.text_color(cx.theme().primary))
-                                .into_any_element(),
-                        }),
-                    )
-                    .suffix(
-                        h_flex()
-                            .pr_2()
-                            .gap_2()
-                            .when(changed, |suffix| {
-                                let dot = div().size_1p5().rounded_full().bg(cx.theme().primary);
-                                suffix.child(dot)
-                            })
-                            .child(
-                                Button::new(("close-query", number))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .accessibility_label(close)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.ask_to_close(number, window, cx);
-                                    })),
-                            ),
-                    )
-            }))
+            .children(
+                tabs.into_iter()
+                    .map(|((number, title, is_table), changed, running)| {
+                        let close = format!("Close {title}");
+                        let active = active == Some(number);
+                        Tab::new()
+                            .min_h(rems(2.375))
+                            .label(title.clone())
+                            .when(changed, |tab| tab.aria_label(format!("{title}, unsaved")))
+                            .when(active, |tab| tab.font_semibold())
+                            .prefix(
+                                h_flex().pl_3().child(match running {
+                                    true => Spinner::new().xsmall().into_any_element(),
+                                    false => match is_table {
+                                        true => icons::table(DatabaseKind::SqlServer),
+                                        false => Icon::new(IconName::FileText),
+                                    }
+                                    .small()
+                                    .when(active, |icon| icon.text_color(cx.theme().primary))
+                                    .into_any_element(),
+                                }),
+                            )
+                            .suffix(
+                                h_flex()
+                                    .pr_2()
+                                    .gap_2()
+                                    .when(changed, |suffix| {
+                                        let dot =
+                                            div().size_1p5().rounded_full().bg(cx.theme().primary);
+                                        suffix.child(dot)
+                                    })
+                                    .child(
+                                        Button::new(("close-query", number))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .accessibility_label(close)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.ask_to_close(number, window, cx);
+                                            })),
+                                    ),
+                            )
+                    }),
+            )
             // Without one the bar leaves out the space after the tabs.
             .suffix(div())
             .last_empty_space(
@@ -723,8 +888,9 @@ fn say(
 
 impl Render for QueryPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.active() {
-            Some(tab) => tab.clone().into_any_element(),
+        let content = match self.active_tab() {
+            Some(TabView::Query(tab)) => tab.clone().into_any_element(),
+            Some(TabView::Table(tab)) => tab.clone().into_any_element(),
             None => self.render_start(window, cx).into_any_element(),
         };
         // Shows that files can be dropped. It takes no clicks.

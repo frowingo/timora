@@ -35,7 +35,7 @@ const MEASURED_ROWS: usize = 50;
 
 /// Room for the number of any row, next to the strip of the kit that selects a
 /// row.
-const NUMBERS_WIDTH: f32 = 36.;
+pub const NUMBERS_WIDTH: f32 = 36.;
 
 /// The most fields of documents that get a column. Some collections use data as
 /// names, and then every document has other fields.
@@ -443,7 +443,7 @@ pub fn full(value: &Value) -> String {
 }
 
 /// Enough for text of this length, within reason. The user can drag it wider.
-fn width(characters: usize) -> gpui_kit::Pixels {
+pub fn width(characters: usize) -> gpui_kit::Pixels {
     let characters = u16::try_from(characters).unwrap_or(u16::MAX);
     px((f32::from(characters) * 8.6 + 26.).clamp(64., 360.))
 }
@@ -616,7 +616,7 @@ pub fn cell(value: &Value) -> String {
     text.0
 }
 
-fn one_line(text: &str) -> SharedString {
+pub fn one_line(text: &str) -> SharedString {
     cell(&Value::Text(text.to_owned())).into()
 }
 

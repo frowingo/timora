@@ -9,10 +9,10 @@ use gpui_kit::{
     },
 };
 
-use super::QueryPane;
+use super::{QueryPane, TabView};
 
 impl QueryPane {
-    /// Closes a tab, and asks first if it has text that is in no file.
+    /// Closes a tab, and asks first if it has text or rows that are not saved.
     pub(super) fn ask_to_close(
         &mut self,
         number: usize,
@@ -27,7 +27,7 @@ impl QueryPane {
             return;
         };
         let tab = self.tabs[index].view.clone();
-        if !tab.read(cx).has_unsaved_text(cx) {
+        if !tab.has_unsaved_work(cx) {
             self.close(number, window, cx);
             return;
         }
@@ -35,12 +35,19 @@ impl QueryPane {
         self.activate(index, window, cx);
         let pane = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let tab = tab.read(cx);
-            let lost = match tab.has_file() {
-                true => "Its changes are not in the file and will be lost if you don’t save them.",
-                false => "Its text is in no file and will be lost if you don’t save it.",
+            let lost = match &tab {
+                TabView::Table(_) => {
+                    "Its changed rows are not in the database and will be lost if you don’t save \
+                     them."
+                }
+                TabView::Query(tab) if tab.read(cx).has_file() => {
+                    "Its changes are not in the file and will be lost if you don’t save them."
+                }
+                TabView::Query(_) => {
+                    "Its text is in no file and will be lost if you don’t save it."
+                }
             };
-            let running = match tab.is_running() {
+            let running = match tab.is_running(cx) {
                 true => " What is still running in it will be cancelled.",
                 false => "",
             };
@@ -56,7 +63,7 @@ impl QueryPane {
                 }
             };
             alert
-                .title(format!("Save “{}” before closing?", tab.title()))
+                .title(format!("Save “{}” before closing?", tab.title(cx)))
                 .description(format!("{lost}{running}"))
                 .footer(
                     // The first in the tab order has the focus, and Enter must not
@@ -92,7 +99,10 @@ impl QueryPane {
             return;
         };
         let tab = self.tabs[index].view.clone();
-        let saved = tab.update(cx, |tab, cx| tab.save(false, window, cx));
+        let saved = match tab {
+            TabView::Query(tab) => tab.update(cx, |tab, cx| tab.save(false, window, cx)),
+            TabView::Table(tab) => tab.update(cx, |tab, cx| tab.save(window, cx)),
+        };
         cx.spawn_in(window, async move |this, cx| {
             if saved.await {
                 let _ = this.update_in(cx, |this, window, cx| this.close(number, window, cx));

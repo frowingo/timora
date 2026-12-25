@@ -85,7 +85,7 @@ fn shows_what_mongodb_contains(cx: &mut TestAppContext) {
     };
     ui.click_row("server", cx);
     ui.wait_until("the databases", cx, shows("shop"));
-    ui.click_row("shop", cx);
+    ui.open_tables("shop", cx);
     ui.wait_until("the counts", cx, shows("customers, ~2 documents"));
     ui.wait_until("the other", cx, shows("order lines, ~2,500 documents"));
 
@@ -210,4 +210,54 @@ fn the_language_follows_the_connection(cx: &mut TestAppContext) {
     assert_eq!(kind(cx), "Type: MongoDB", "a new tab takes it over");
     ui.pick("choose-connection", "server", cx);
     assert_eq!(kind(cx), "Type: SQL");
+}
+
+#[gpui_kit::test]
+fn documents_are_edited(cx: &mut TestAppContext) {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let Some(server) = tokio.block_on(mongo_container::server()) else {
+        return;
+    };
+    tokio.block_on(create_shop(server, "edited"));
+    let setup = Setup::new();
+    let ui = Ui::open(setup.connections_with(vec![Arc::new(MongoDb)], cx), cx);
+    ui.click("add-connection", cx);
+    ui.fill("connection-host", &server.host, cx);
+    ui.fill("connection-port", &server.port.to_string(), cx);
+    ui.fill("connection-user", &server.user, cx);
+    ui.fill("connection-password", server.password.expose_secret(), cx);
+    ui.fill("connection-name", "server", cx);
+    ui.click("save-connection", cx);
+    let shows = |label: &'static str| {
+        move |window: &mut Window| {
+            let rows = window.find_all_by_role(Role::TreeItem);
+            rows.iter().any(|row| row.label() == Some(label))
+        }
+    };
+    ui.click_row("server", cx);
+    ui.wait_until("the databases", cx, shows("edited"));
+    ui.open_tables("edited", cx);
+    ui.wait_until("the counts", cx, shows("customers, ~2 documents"));
+    let [saved] = setup.saved().try_into().unwrap();
+    let menu = format!(
+        "menu-{}/\"edited\"/Collections/None/\"customers\"",
+        saved.id
+    );
+    ui.pick(gpui_kit::SharedString::from(menu), "Edit Data", cx);
+    wait_for_label(&ui, "rows-summary", "2 documents", cx);
+
+    let name = ui.with(cx, |window, _| {
+        let cells = window.find_all_by_role(Role::GridCell);
+        let cell = cells.iter().find(|cell| cell.label() == Some("Şule"));
+        cell.expect("the name").bounds().center()
+    });
+    ui.with(cx, |window, cx| click_at(name, window, cx));
+    ui.with(cx, |window, cx| {
+        window.press("secondary-a", cx);
+        window.input("Ayşe", cx);
+    });
+    ui.click("save-changes", cx);
+    wait_for_label(&ui, "rows-summary", "2 documents", cx);
+    let shown = labels(&ui, Role::GridCell, cx);
+    assert!(shown.contains(&"Ayşe".to_owned()), "{shown:?}");
 }
