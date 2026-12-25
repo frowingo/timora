@@ -58,6 +58,8 @@ and MongoDB:
 
 - Results are either a table or a list of documents. Documents are not forced
   into columns inside the driver.
+- Values keep what the database stored. A type that `Value` does not have, such as an
+  ObjectId, is `Value::Other` with a text to show and its Extended JSON.
 - A driver states what it supports (`Capabilities`) instead of pretending every
   database has schemas or SQL. `default_schema` is the schema whose name the
   interface leaves out, `dbo` for SQL Server.
@@ -66,7 +68,10 @@ and MongoDB:
   only after connecting and belongs to the `Connection`.
 - The driver understands the ways to write a server and a connection string of
   its product (`Driver::server` and `Driver::connection_string`). Its errors
-  never repeat the text, which can contain a password.
+  never repeat the text, which can contain a password. `Driver::check_settings`
+  checks what else the form asks for.
+- `Driver::browse` writes the query that shows a collection, for double clicks in
+  the explorer. Drivers without it offer nothing to open.
 - Listing objects and counting rows are separate calls, so a slow count never
   delays the list.
 - Drivers write results to a `QueryOutput`, which applies the limits and builds
@@ -78,7 +83,8 @@ The limit counts the rows of all results of a query together. Past it, the SQL
 Server driver reads on and drops the rows. Stopping the query instead would
 skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
-it ends or the user cancels it. A MongoDB driver can close its cursor.
+it ends or the user cancels it. MongoDB runs no statement with side effects, so its
+driver closes the cursor at the limit.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
@@ -100,10 +106,22 @@ and never inside a string, a quoted name or a comment.
 `INSERT`, `UPDATE`, `DELETE` and `MERGE` add a message such as `5 rows inserted`,
 also inside a procedure or a trigger. `SET NOCOUNT ON` turns that off.
 
+### Queries for MongoDB
+
+`mongo/shell.rs` reads shell syntax such as `db.users.find({})`, and `mongo.rs` runs it.
+Nothing that writes is sent. See
+[decision 14](decisions/0014-mongodb-queries.md). A query needs a database, which
+the user chooses above it; `db.getSiblingDB("other")` names another one.
+
+If the user may not list all databases, the explorer shows those the server names
+to them and the one from the connection.
+
 ## Saved connections
 
 `Connections` in `timora-app/src/connections.rs` owns the list. `main` gives it
-the file, the keychain, the runtime and the driver, and tests replace them.
+the file, the keychain, the runtime and the drivers, and tests replace them. A saved
+connection has a `DatabaseKind`, which finds its driver. Files from before MongoDB
+have only SQL Server and are read as they are; an older Timora refuses the new ones.
 
 - Everything that is not secret is in `connections.json` in the user's
   configuration folder. Passwords are only in the system keychain, stored under
@@ -118,14 +136,17 @@ the file, the keychain, the runtime and the driver, and tests replace them.
 - Editing keeps the identity. It writes the file first and then a new password,
   and puts the old details back if the keychain refuses. An empty password keeps
   the saved one, which is read only if the user presses Test.
+- MongoDB allows a connection without a user. It has no password, and the keychain is
+  not touched. Removing the user deletes the saved password.
 - A password is read only when connecting, by `Connections::open`, because the
   system may ask the user. A missing password is an error with its own message.
 
 ### Server names and connection strings
 
-`sql_server/address.rs` reads both.
+`sql_server/address.rs` and `mongo/address.rs` read both. The text itself says which
+database it is for, so pasting also chooses the kind of a new connection.
 
-- The Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
+- For SQL Server, the Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
   what it understood after Test or Save. The driver reads the name again when it
   connects, so connections that were saved like that work too. A port in the
   name wins over the Port field.
@@ -137,6 +158,8 @@ the file, the keychain, the runtime and the driver, and tests replace them.
   not in quotes.
 - A password that is only a placeholder, such as `{your_password}` or stars,
   counts as missing.
+- For MongoDB, several servers of a replica set stand in the Server field with commas
+  between them. An address that is typed is read at Test or Save, not before its end.
 
 ### Connecting to SQL Server
 
@@ -149,10 +172,18 @@ the file, the keychain, the runtime and the driver, and tests replace them.
 - `connect/tests.rs` has a small server that speaks the start of the protocol,
   because Azure cannot run in a test.
 
+### Connecting to MongoDB
+
+`mongo/connect.rs` does it, within 15 seconds unless an option says otherwise. The
+driver finds servers in the background and keeps trying, so the module watches what
+each server answers and ends early when all of them fail. Errors name the cause and
+what to do, for example that Atlas does not allow this address. See
+[decision 13](decisions/0013-mongodb.md).
+
 ### Editing a connection that is open
 
 A session cannot move to another server, and closing it would lose temporary
-tables and open transactions. So if the server, the port or the user changes,
+tables and open transactions. So if the server, the port, the user or MongoDB's options change,
 every open session stays where it is until the user reconnects
 (`SavedConnection::leads_to_same_place`):
 
@@ -175,6 +206,8 @@ into rows for the kit's tree, which draws only the visible ones.
 - The icons are in `icons.rs` and `timora-app/icons`. `icons::connection` picks
   the one of each product, so a new driver adds its own there. An SVG has one
   colour, which the interface sets: green while connected.
+- "Open" in the menu of a collection, or a double click, opens a tab with a `find` on
+  it and runs it.
 - A level loads when it is expanded and is kept until it is refreshed.
   Refreshing reloads what is visible below it and forgets the rest.
 - The session runs one request at a time, so row counts wait until no list is
@@ -218,7 +251,7 @@ into rows for the kit's tree, which draws only the visible ones.
   in the explorer, a lost connection is noticed at the next request.
 - Open tabs are kept on disk and come back at the next start, without connecting
   or reading a password. See "Tabs and files" below.
-- Colours for SQL come from the driver, see
+- Colours for SQL and shell syntax come from the driver, see
   [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.
@@ -245,8 +278,15 @@ is kept of it.
   written, saving asks first.
 - Closing a tab asks only if text would be lost (`query/closing.rs`): it has text and
   no file, or changes that are not in its file.
-- A tab is SQL, JSON or plain text (`query/kind.rs`). See
+- A tab is SQL, MongoDB, JSON or plain text (`query/kind.rs`). A query always has the
+  language of the connection of its tab; without a connection the text decides. See
   [decision 11](decisions/0011-kinds-of-text.md).
+
+### Documents
+
+A result of documents is a table or formatted JSON (`query/json_view.rs`), and the
+choice stays for the next run. Both come from the same loaded documents in
+`ResultTable`. See [decision 15](decisions/0015-documents-as-a-table.md).
 
 ### Copying and exporting
 
@@ -274,6 +314,8 @@ If the row limit was reached, `query/export_all.rs` runs the query again:
 After a query that failed or was cancelled before the limit, the user is asked
 whether to export the rows that arrived.
 
+- Documents can also be copied and exported as JSON. For Excel and CSV they pass
+  through a temporary file, because a later one can have a new field.
 - Rows are copied as tab-separated text. A single cell is copied as it is.
 - `query/export.rs` writes to a temporary file in the same folder and then moves
   it into place, so a failure or a cancellation leaves an existing file as it was
@@ -294,7 +336,8 @@ whether to export the rows that arrived.
 
 | Value | Copied | CSV | Excel |
 | --- | --- | --- | --- |
-| NULL | Nothing | Nothing | Empty cell |
+| NULL, or a missing field | Nothing | Nothing | Empty cell |
+| Nested document or list | Extended JSON | Extended JSON | Extended JSON as text |
 | Empty text | Nothing | `""` | Empty cell |
 | Binary | `0x00FF` | `0x00FF` | `0x00FF` as text |
 | Boolean | `true` | `true` | Boolean |

@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: scripts/setup-linux.sh
-      # The macOS runners have no Docker and skip the SQL Server tests. On Linux
+      # The macOS runners have no Docker and skip the tests with servers. On Linux
       # a skipped test would hide a problem, so it fails there.
       - if: runner.os == 'Linux'
         run: echo "TIMORA_REQUIRE_DOCKER=1" >> "$GITHUB_ENV"

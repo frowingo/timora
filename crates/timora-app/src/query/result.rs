@@ -378,7 +378,7 @@ pub fn full(value: &Value) -> String {
 /// Enough for text of this length, within reason. The user can drag it wider.
 fn width(characters: usize) -> gpui_kit::Pixels {
     let characters = u16::try_from(characters).unwrap_or(u16::MAX);
-    px((f32::from(characters) * 8. + 24.).clamp(64., 360.))
+    px((f32::from(characters) * 8.6 + 26.).clamp(64., 360.))
 }
 
 fn is_number(value: &Value) -> bool {

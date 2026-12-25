@@ -215,7 +215,7 @@ impl ConnectionForm {
             .into_iter()
             .chain([paste])
             .collect();
-        Self {
+        let mut form = Self {
             connections,
             dialog: None,
             kind,
@@ -239,7 +239,9 @@ impl ConnectionForm {
             saving: false,
             save_error: None,
             _changes: changes,
-        }
+        };
+        form.set_kind(kind, window, cx);
+        form
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,11 +254,26 @@ impl ConnectionForm {
         }
     }
 
+    /// What an empty field means depends on the database.
+    fn set_kind(&mut self, kind: DatabaseKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = kind;
+        let (user, database) = match kind {
+            DatabaseKind::MongoDb => ("No sign-in", "None"),
+            _ => ("", "Server default"),
+        };
+        for (input, placeholder) in [(&self.user, user), (&self.database, database)] {
+            input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
+    }
+
     fn choose_kind(&mut self, kind: DatabaseKind, window: &mut Window, cx: &mut Context<Self>) {
-        let before = std::mem::replace(&mut self.kind, kind);
+        let before = self.kind;
         if before == kind {
             return;
         }
+        self.set_kind(kind, window, cx);
         let default = |kind: DatabaseKind| {
             let port = kind.default_port().map(|port| port.to_string());
             port.unwrap_or_default()
@@ -293,7 +310,7 @@ impl ConnectionForm {
                 return true;
             }
         };
-        self.kind = kind;
+        self.set_kind(kind, window, cx);
         let port = read.port.or(kind.default_port());
         let port = port.map(|port| port.to_string()).unwrap_or_default();
         for (input, value) in [
@@ -583,22 +600,25 @@ impl ConnectionForm {
                 )
                 .child(self.render_mongodb_switches(cx))
             })
-            .child(
-                Field::new()
-                    .col_span(4)
-                    .description(
-                        "Skips the identity check. Only for a server and network you trust.",
-                    )
-                    .child(
-                        Checkbox::new("connection-trust")
-                            .label("Trust server certificate")
-                            .checked(self.trust_server_certificate)
-                            .on_change(cx.listener(|this, trust, _, cx| {
-                                this.trust_server_certificate = *trust;
-                                this.forget_test(cx);
-                            })),
-                    ),
-            )
+            // Without TLS there is no certificate.
+            .when(!is_mongodb || self.tls, |form| {
+                form.child(
+                    Field::new()
+                        .col_span(4)
+                        .description(
+                            "Skips the identity check. Only for a server and network you trust.",
+                        )
+                        .child(
+                            Checkbox::new("connection-trust")
+                                .label("Trust server certificate")
+                                .checked(self.trust_server_certificate)
+                                .on_change(cx.listener(|this, trust, _, cx| {
+                                    this.trust_server_certificate = *trust;
+                                    this.forget_test(cx);
+                                })),
+                        ),
+                )
+            })
     }
 
     /// The servers are found through DNS.
