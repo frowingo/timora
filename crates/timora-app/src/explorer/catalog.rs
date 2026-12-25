@@ -228,6 +228,23 @@ impl Catalog {
         self.folders.get(place)?.warning.as_ref()
     }
 
+    /// Every table that is loaded, database by database.
+    pub fn tables(&self) -> impl Iterator<Item = (&str, &CountedTable)> {
+        let server = self.folders.get(&Place::Server);
+        let databases = match server.and_then(|server| server.contents.as_ref()) {
+            Some(Ok(Contents::Databases(names))) => names.as_slice(),
+            _ => &[],
+        };
+        databases.iter().flat_map(|name| {
+            let folder = self.folders.get(&Place::Database(name.clone()));
+            let tables = match folder.and_then(|folder| folder.contents.as_ref()) {
+                Some(Ok(Contents::Tables(tables))) => tables.as_slice(),
+                _ => &[],
+            };
+            tables.iter().map(|table| (name.as_str(), table))
+        })
+    }
+
     pub fn table(&self, place: &Place, index: usize) -> Option<&CountedTable> {
         match self.folders.get(place)?.contents.as_ref()? {
             Ok(Contents::Tables(tables)) => tables.get(index),

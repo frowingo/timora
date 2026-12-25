@@ -15,6 +15,20 @@ pub fn connection(kind: DatabaseKind) -> Icon {
     }
 }
 
+/// A server, whatever its product.
+pub fn server() -> Icon {
+    icon(include_bytes!("../icons/server.svg"))
+}
+
+pub fn run() -> Icon {
+    icon(include_bytes!("../icons/run.svg"))
+}
+
+/// The mark of Timora in one colour, a copy of `docs/design/icons/timora-mono.svg`.
+pub fn watermark() -> Icon {
+    icon(include_bytes!("../icons/watermark.svg"))
+}
+
 pub fn database() -> Icon {
     icon(include_bytes!("../icons/database.svg"))
 }

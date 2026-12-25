@@ -40,7 +40,12 @@ fn open_pane(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<QueryPane>)
         pane = Some(view.clone());
         Root::new(view, window, cx)
     });
-    (window, pane.expect("the window ran its builder"))
+    let pane = pane.expect("the window ran its builder");
+    cx.update_window(window.into(), |_, window, cx| {
+        pane.update(cx, |pane, cx| pane.open(window, cx));
+    })
+    .expect("the window is open");
+    (window, pane)
 }
 
 #[test]
@@ -70,7 +75,7 @@ fn tabs_open_and_close_with_the_mouse(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn closing_the_last_tab_opens_an_empty_one(cx: &mut TestAppContext) {
+fn closing_the_last_tab_shows_the_start_screen(cx: &mut TestAppContext) {
     let (window, pane) = open_pane(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -81,6 +86,11 @@ fn closing_the_last_tab_opens_an_empty_one(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let answer = window.within("surface").find_by_label("Don’t Save");
         click_at(answer.bounds().center(), window, cx);
+        assert!(tabs(&pane, cx).is_empty());
+
+        window.render_frame(cx);
+        assert!(pane.read(cx).start_focus.is_focused(window));
+        window.click("start-query", cx);
         assert_eq!(tabs(&pane, cx), ["[Query 2]"]);
         assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "");
     })
@@ -115,6 +125,7 @@ fn setup(cx: &mut TestAppContext) -> (Setup, Ui, SavedConnection) {
         databases.insert(name.into(), Default::default());
     }
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     ui.fill_form("server", cx);
     ui.click("save-connection", cx);
     ui.pick("choose-connection", "server", cx);
@@ -124,6 +135,12 @@ fn setup(cx: &mut TestAppContext) -> (Setup, Ui, SavedConnection) {
     wait_for_label(&ui, "choose-database", "Database: master", cx);
     let [saved] = setup.saved().try_into().unwrap();
     (setup, ui, saved)
+}
+
+/// The names of the columns, without the one for the numbers of the rows.
+fn column_names(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    let names = labels(ui, Role::ColumnHeader, cx);
+    names.into_iter().filter(|name| !name.is_empty()).collect()
 }
 
 /// Replaces the text of the active query.
@@ -237,7 +254,7 @@ fn a_query_shows_its_rows_and_messages(cx: &mut TestAppContext) {
     run(&ui, "print hello\ncolumns id,name\nrow 1,NULL\nrow 2,", cx);
     let status = wait_for_status(&ui, "Completed · 2 rows · ", cx);
     assert!(status.ends_with(" s"), "{status}");
-    assert_eq!(labels(&ui, Role::ColumnHeader, cx), ["id", "name"]);
+    assert_eq!(column_names(&ui, cx), ["id", "name"]);
     assert_eq!(cells(&ui, cx), ["1", "NULL", "2", ""]);
 
     show(&ui, "Messages", cx);
@@ -248,6 +265,7 @@ fn a_query_shows_its_rows_and_messages(cx: &mut TestAppContext) {
 fn without_a_connection_or_a_text_nothing_runs(cx: &mut TestAppContext) {
     let setup = Setup::new();
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     run(&ui, "rows 1", cx);
     let hint = "Choose a connection to run this query on.";
     assert_eq!(ui.label("query-notice", cx).as_deref(), Some(hint));
@@ -291,7 +309,7 @@ fn all_results_can_be_reached(cx: &mut TestAppContext) {
 
     assert_eq!(cells(&ui, cx), ["1"]);
     show(&ui, "Result 2", cx);
-    assert_eq!(labels(&ui, Role::ColumnHeader, cx), ["b"]);
+    assert_eq!(column_names(&ui, cx), ["b"]);
     assert!(cells(&ui, cx).is_empty());
     show(&ui, "Result 3", cx);
     assert_eq!(cells(&ui, cx), ["3", "4"]);
@@ -318,10 +336,10 @@ fn the_row_limit_is_stated_and_only_visible_rows_are_drawn(cx: &mut TestAppConte
     let (_setup, ui, _) = setup(cx);
     run(&ui, "columns a\nrows 5000", cx);
 
-    let status = wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
-    assert!(
-        status.ends_with("Only the first 1,000 rows are shown."),
-        "{status}"
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    assert_eq!(
+        ui.label("result-limit", cx).as_deref(),
+        Some("Only the first 1,000 rows are shown.")
     );
     let drawn = cells(&ui, cx).len();
     assert!((1..100).contains(&drawn), "{drawn} rows are drawn");
@@ -468,6 +486,7 @@ fn deleting_the_connection_stops_its_queries(cx: &mut TestAppContext) {
 fn a_failed_connection_ends_the_run(cx: &mut TestAppContext) {
     let setup = Setup::new();
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     ui.fill_form("unreachable", cx);
     ui.click("save-connection", cx);
     ui.pick("choose-connection", "unreachable", cx);
@@ -824,6 +843,7 @@ fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
     };
     let setup = Setup::new();
     let ui = Ui::open(setup.connections_with(vec![Arc::new(SqlServer)], cx), cx);
+    ui.click("start-query", cx);
     ui.fill_form(&server.host, cx);
     ui.fill("connection-port", &server.port.to_string(), cx);
     ui.fill("connection-user", &server.user, cx);
@@ -907,7 +927,7 @@ fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
         WAITFOR DELAY '00:01:00'";
     run(&ui, slow, cx);
     ui.wait_until("the row limit", cx, |window| {
-        let status = window.try_find("query-status");
+        let status = window.try_find("result-limit");
         let label = status.and_then(|status| status.label().map(str::to_owned));
         label.is_some_and(|label| label.contains("still running"))
     });
@@ -942,6 +962,7 @@ fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
 fn a_run_can_be_cancelled_while_it_connects(cx: &mut TestAppContext) {
     let setup = Setup::new();
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     ui.fill_form("silent", cx);
     ui.click("save-connection", cx);
     ui.pick("choose-connection", "silent", cx);
@@ -1010,6 +1031,7 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
         close_tab(&ui, way, number, cx);
         ui.answer("Don’t Save", cx);
         assert!(!has_tab(&ui, number, cx));
+        ui.click("start-query", cx);
         number += 1;
 
         for blank in ["", " \n\t "] {
@@ -1017,6 +1039,7 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
             close_tab(&ui, way, number, cx);
             assert_eq!(ui.question(cx), None);
             assert!(!has_tab(&ui, number, cx));
+            ui.click("start-query", cx);
             number += 1;
         }
     }
@@ -1098,6 +1121,7 @@ fn setup_separate(cx: &mut TestAppContext) -> (Setup, Ui) {
         databases.insert(name.into(), Default::default());
     }
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     ui.fill_form("server", cx);
     ui.fill("connection-database", "shop", cx);
     ui.click("save-connection", cx);
@@ -1179,6 +1203,7 @@ fn on_azure_a_user_of_one_database_can_run_queries(cx: &mut TestAppContext) {
         state.databases.insert("shop".into(), Default::default());
     }
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     ui.fill_form("server", cx);
     ui.fill("connection-database", "shop", cx);
     ui.click("save-connection", cx);
@@ -1188,4 +1213,112 @@ fn on_azure_a_user_of_one_database_can_run_queries(cx: &mut TestAppContext) {
     run(&ui, "columns a\nrow 1", cx);
     wait_for_status(&ui, "Completed · 1 row · ", cx);
     assert!(!ui.has("query-notice", cx));
+}
+
+#[gpui_kit::test]
+fn the_status_bar_follows_the_active_tab(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    let place = |cx: &mut TestAppContext| ui.label("connection-status", cx).unwrap();
+    assert_eq!(place(cx), "Not connected");
+    ui.quit(cx);
+
+    let (_setup, ui, _) = self::setup(cx);
+    let place = |cx: &mut TestAppContext| ui.label("connection-status", cx).unwrap();
+    assert_eq!(place(cx), "server, master");
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+
+    ui.click("new-query", cx);
+    assert_eq!(place(cx), "server, master, not connected");
+    assert!(!ui.has("query-status", cx), "nothing ran in this one");
+
+    // The first one is still connected.
+    ui.click(("close-query", 2usize), cx);
+    assert_eq!(place(cx), "server, master");
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+
+    ui.click(("close-query", 1usize), cx);
+    ui.answer("Don’t Save", cx);
+    assert!(ui.has("start", cx) && !ui.has("query-status", cx));
+    ui.wait_until("the session to close", cx, |window| {
+        let status = window.find("connection-status");
+        status.label() == Some("Not connected")
+    });
+
+    // The next one uses the same connection.
+    ui.with(cx, |window, cx| window.press("secondary-t", cx));
+    let connection = ui.label("choose-connection", cx);
+    assert_eq!(connection.as_deref(), Some("Connection: server"));
+}
+
+#[gpui_kit::test]
+fn a_new_tab_does_not_use_a_deleted_connection(cx: &mut TestAppContext) {
+    let (_setup, ui, saved) = setup(cx);
+    ui.click(("close-query", 1usize), cx);
+    ui.choose(&saved, "Delete…", cx);
+    ui.answer("Delete", cx);
+
+    ui.click("start-query", cx);
+    let connection = ui.label("choose-connection", cx);
+    assert_eq!(connection.as_deref(), Some("Connection: Choose connection"));
+    assert!(!ui.has("query-notice", cx));
+}
+
+#[gpui_kit::test]
+fn the_sidebar_and_the_results_can_be_hidden(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    ui.click("toggle-sidebar", cx);
+    assert!(!ui.has("add-connection", cx));
+    ui.click("toggle-sidebar", cx);
+    assert!(ui.has("add-connection", cx));
+
+    let has_results =
+        |cx: &mut TestAppContext| labels(&ui, Role::Tab, cx).contains(&"Messages".to_owned());
+    assert!(has_results(cx));
+    ui.click("toggle-results", cx);
+    assert!(!has_results(cx));
+    // What a run says could be an error, so it is shown.
+    run(&ui, "print a", cx);
+    wait_for_status(&ui, "Completed · ", cx);
+    assert!(has_results(cx));
+
+    // Shortcuts still work if the results had the focus.
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row", cx);
+    let cell = cell_center(&ui, "1", cx);
+    ui.with(cx, |window, cx| click_at(cell, window, cx));
+    ui.click("toggle-results", cx);
+    ui.with(cx, |window, cx| window.press("secondary-t", cx));
+    assert!(has_tab(&ui, 2, cx));
+}
+
+#[gpui_kit::test]
+fn a_row_number_selects_its_row(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    run(&ui, "columns id\nrow 7\nrow 8\nrow 9", cx);
+    wait_for_status(&ui, "Completed · 3 rows · ", cx);
+    let click = |row: usize, keys: gpui_kit::Modifiers, cx: &mut TestAppContext| {
+        ui.with(cx, |window, cx| {
+            window.click_with_modifiers(("row-number", row), keys, cx);
+            window.press("secondary-c", cx);
+        });
+    };
+    click(1, gpui_kit::Modifiers::default(), cx);
+    assert_copied(&ui, "8", cx);
+    click(2, gpui_kit::Modifiers::shift(), cx);
+    assert_copied(&ui, "8\n9", cx);
+    let secondary = cx.update(|cx| gpui_kit::Modifiers::secondary_key(cx));
+    click(1, secondary, cx);
+    assert_copied(&ui, "9", cx);
+}
+
+/// No tab is a state that is kept too.
+#[gpui_kit::test]
+fn the_start_screen_comes_back(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    ui.click(("close-query", 1usize), cx);
+    ui.quit(cx);
+    let ui = setup.open(cx);
+    assert!(ui.has("start", cx));
 }

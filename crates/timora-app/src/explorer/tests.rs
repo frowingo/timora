@@ -87,7 +87,7 @@ const WITH_COUNTS: [&str; 6] = [
     "archive",
     "shop",
     "customers, ~12 rows",
-    "orders, ~1.2M rows",
+    "orders, ~1,234,567 rows",
     "sales.leads, ~3 rows",
 ];
 
@@ -255,7 +255,7 @@ fn refreshing_keeps_what_is_expanded_and_drops_what_is_gone(cx: &mut TestAppCont
             "server, connected",
             "shop",
             "customers, ~12 rows",
-            "orders, ~1.2M rows",
+            "orders, ~1,234,567 rows",
             "returns, ~5 rows",
             "sales.leads, ~3 rows",
         ],
@@ -450,7 +450,7 @@ fn lists_what_sql_server_contains(cx: &mut TestAppContext) {
     ui.wait_until(
         "the tables with estimates",
         cx,
-        shows("sales.orders, ~1.2K rows"),
+        shows("sales.orders, ~1,234 rows"),
     );
 }
 

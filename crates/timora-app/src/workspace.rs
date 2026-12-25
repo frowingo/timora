@@ -1,14 +1,19 @@
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, actions,
+    assets::IconName,
     component::{
-        ActiveTheme as _, Root, Theme, TitleBar, WindowExt as _,
-        button::ButtonVariant,
+        ActiveTheme as _, Disableable as _, Icon, Root, Sizable as _, TitleBar, WindowExt as _,
+        button::{Button, ButtonVariant, ButtonVariants as _},
+        h_flex,
         resizable::{h_resizable, resizable_panel},
         status_bar::StatusBar,
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px, rems,
 };
 
 use std::time::Duration;
@@ -16,11 +21,15 @@ use std::time::Duration;
 use crate::{
     connections::{AddConnection, Connections, SavedConnection, open_form},
     explorer::{Browse, Explorer},
+    icons, keys,
     query::{
         BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
         SaveQuery, SaveQueryAs, TabFolder,
     },
+    search, theme,
 };
+
+actions!(workspace, [Search, ToggleSidebar, ToggleResults]);
 
 pub const KEY_CONTEXT: &str = "Workspace";
 /// How long closing the window waits for the disk.
@@ -33,6 +42,10 @@ pub struct Workspace {
     connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
+    shows_sidebar: bool,
+    /// Waits for what the user chooses in the search. It has to outlive its dialog
+    /// for the answer to arrive.
+    searching: Option<(Entity<search::Search>, Subscription)>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
@@ -45,7 +58,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
+        theme::follow_system(window, cx);
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
         let queries = cx.new(|cx| QueryPane::new(connections.clone(), tabs, window, cx));
         let workspace = cx.weak_entity();
@@ -56,10 +69,12 @@ impl Workspace {
         });
         Self {
             connections,
+            shows_sidebar: true,
+            searching: None,
             closing: None,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
-                    Theme::sync_system_appearance(Some(window), cx);
+                    theme::follow_system(window, cx);
                 }),
                 // The status bar says what is connected.
                 cx.observe(&explorer, |_, _, cx| cx.notify()),
@@ -134,6 +149,166 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shows_sidebar = !self.shows_sidebar;
+        if !self.shows_sidebar {
+            // Shortcuts do nothing while something hidden has the focus.
+            self.queries.update(cx, |pane, cx| pane.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The answer to a question comes first.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let search = search::Search::open(&self.explorer, window, cx);
+        let answer = cx.subscribe_in(
+            &search,
+            window,
+            |this, _, found: &search::Found, window, cx| match found {
+                search::Found::Table(table) => {
+                    this.shows_sidebar = true;
+                    this.explorer
+                        .update(cx, |explorer, cx| explorer.show_table(table, cx));
+                    cx.notify();
+                }
+                search::Found::Command(action) => {
+                    // Commands go to what has the focus.
+                    this.queries.update(cx, |pane, cx| pane.focus(window, cx));
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }
+            },
+        );
+        self.searching = Some((search, answer));
+    }
+
+    /// In the middle of the title bar.
+    fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = "Search tables and commands";
+        Button::new("search")
+            .outline()
+            .small()
+            .w_full()
+            .max_w(px(460.))
+            .accessibility_label(label)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Search).small())
+                    .child(label)
+                    .children(keys::text(&Search, window)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.search(window, cx)))
+    }
+
+    fn render_window_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let results = self.queries.read(cx).shows_results(cx);
+        let label = |shown, what| match shown {
+            true => format!("Hide {what}"),
+            false => format!("Show {what}"),
+        };
+        let button = |id: &'static str, icon, label: String| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .accessibility_label(label.clone())
+                .tooltip(label)
+        };
+        h_flex()
+            .flex_1()
+            .justify_end()
+            // As wide as the window buttons on the left, so that the search is
+            // in the middle of the window.
+            .when(cfg!(target_os = "macos"), |this| this.ml(px(80.)))
+            .px_2()
+            .gap_1()
+            .child(
+                button(
+                    "toggle-sidebar",
+                    IconName::PanelLeft,
+                    label(self.shows_sidebar, "Sidebar"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            )
+            .child(
+                button(
+                    "toggle-results",
+                    IconName::PanelBottom,
+                    label(results.unwrap_or(true), "Results"),
+                )
+                // Only a query has results.
+                .disabled(results.is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.queries
+                        .update(cx, |pane, cx| pane.toggle_results(window, cx));
+                })),
+            )
+    }
+
+    /// Where the active tab runs, and how its last run went.
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let queries = self.queries.read(cx);
+        let color = theme::colors(cx).status_bar_foreground;
+        let place = queries.active_place(cx).map(|place| {
+            let mut label = place.connection.to_string();
+            if let Some(database) = &place.database {
+                label.push_str(&format!(", {database}"));
+            }
+            if !place.connected {
+                label.push_str(", not connected");
+            }
+            (place, label)
+        });
+        let (left, label) = match place {
+            Some((place, label)) => {
+                let dot = div()
+                    .size_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color)
+                    .when(place.connected, |dot| dot.bg(color));
+                let database = place.database.map(|database| {
+                    h_flex()
+                        .gap_1p5()
+                        .child(icons::database().xsmall())
+                        .child(database)
+                });
+                let left = h_flex()
+                    .gap_4()
+                    .child(h_flex().gap_1p5().child(dot).child(place.connection))
+                    .children(database);
+                (left, label)
+            }
+            None => {
+                let text = match self.connected(cx).as_slice() {
+                    [] => "Not connected".into(),
+                    [name] => format!("Connected to {name}"),
+                    names => format!("Connected to {} servers", names.len()),
+                };
+                (h_flex().child(text.clone()), text)
+            }
+        };
+        StatusBar::new()
+            .h(rems(1.625))
+            .flex_shrink_0()
+            .py_0()
+            .px_3()
+            .text_color(color)
+            .left(
+                left.id("connection-status")
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(label)
+                    .test_support(),
+            )
+            .right(queries.status().clone())
+    }
+}
+
 /// Only if the open tabs could not be kept.
 fn ask_to_quit(error: SharedString, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -176,12 +351,7 @@ pub fn quit(cx: &mut App) {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = match self.connected(cx).as_slice() {
-            [] => SharedString::from("Not connected"),
-            [name] => format!("Connected to {name}").into(),
-            names => format!("Connected to {} servers", names.len()).into(),
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("workspace")
             .size_full()
@@ -220,6 +390,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 this.queries.update(cx, |pane, cx| pane.cancel_active(cx));
             }))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleResults, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.toggle_results(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &AddConnection, window, cx| {
                 open_form(&this.connections, None, window, cx);
             }))
@@ -227,20 +405,24 @@ impl Render for Workspace {
                 TitleBar::new()
                     // Linux only. The other systems ask `on_window_should_close`.
                     .on_close_window(cx.listener(|this, _, window, cx| this.close(window, cx)))
-                    .child(div().text_sm().child("Timora")),
+                    .child(div().flex_1())
+                    .child(self.render_search(window, cx))
+                    .child(self.render_window_buttons(cx)),
             )
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-panels")
                         .child(
                             resizable_panel()
-                                .size(px(260.))
+                                .size(px(280.))
+                                .fixed()
+                                .visible(self.shows_sidebar)
                                 .size_range(px(180.)..px(480.))
                                 .child(self.explorer.clone()),
                         )
                         .child(resizable_panel().child(self.queries.clone())),
                 ),
             )
-            .child(StatusBar::new().left(status))
+            .child(self.render_status_bar(cx))
     }
 }

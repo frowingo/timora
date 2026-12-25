@@ -87,7 +87,7 @@ fn shows_what_mongodb_contains(cx: &mut TestAppContext) {
     ui.wait_until("the databases", cx, shows("shop"));
     ui.click_row("shop", cx);
     ui.wait_until("the counts", cx, shows("customers, ~2 documents"));
-    ui.wait_until("the other", cx, shows("order lines, ~2.5K documents"));
+    ui.wait_until("the other", cx, shows("order lines, ~2,500 documents"));
 
     // A double click on a collection shows what is in it.
     let customers = row_center(&ui, "customers", cx);
@@ -154,10 +154,10 @@ fn shows_what_mongodb_contains(cx: &mut TestAppContext) {
     // The late field is only in a document that is not loaded.
     let sorted = "db.getCollection('order lines').find().sort({ _id: 1 })";
     run(&ui, sorted, cx);
-    let status = wait_for_status(&ui, "Completed · 1,000 documents · ", cx);
-    assert!(
-        status.ends_with("Only the first 1,000 documents are shown."),
-        "{status}"
+    wait_for_status(&ui, "Completed · 1,000 documents · ", cx);
+    assert_eq!(
+        ui.label("result-limit", cx).as_deref(),
+        Some("Only the first 1,000 documents are shown.")
     );
     let path = setup.folder.path().join("a.csv");
     ui.pick("export-result", "CSV…", cx);

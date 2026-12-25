@@ -6,7 +6,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -17,7 +17,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, rems,
 };
 use timora_core::{
     Answer, DatabaseKind, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryLanguage,
@@ -25,14 +25,17 @@ use timora_core::{
 };
 
 use super::{
-    CancelQuery, RunQuery,
+    CancelQuery, Place, RunQuery,
     document::Document,
     export_all::{FullExport, Sent},
     highlight,
     kind::Kind,
     output::{ExportAll, Output, Phase},
 };
-use crate::connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection};
+use crate::{
+    connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection},
+    icons,
+};
 
 pub struct QueryTab {
     /// Never reused, so it identifies the tab after others are closed.
@@ -53,6 +56,7 @@ pub struct QueryTab {
     /// Uses the session, so nothing else can run.
     pub(super) export: Option<FullExport>,
     pub(super) notice: Option<Notice>,
+    hides_results: bool,
     _changes: [Subscription; 3],
 }
 
@@ -64,6 +68,13 @@ pub(super) struct Target {
     pub connection: SavedConnection,
     /// `None` until the server has said which one it uses.
     pub database: Option<SharedString>,
+}
+
+/// What another tab takes over from this one.
+#[derive(Clone, Default)]
+pub struct Origin {
+    target: Option<Target>,
+    databases: Vec<SharedString>,
 }
 
 /// The session of a tab, or the attempt to open one. Dropping it closes the
@@ -150,19 +161,16 @@ pub(super) enum Notice {
 }
 
 impl QueryTab {
-    /// `from` is the tab whose connection and database this one takes over. It
-    /// gets a session of its own when it is needed.
+    /// Takes over the connection and the database of another tab. It gets a
+    /// session of its own when it is needed.
     pub fn new(
         number: usize,
-        from: Option<&Entity<Self>>,
+        from: Origin,
         connections: Entity<Connections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (target, databases) = from
-            .map(|tab| tab.read(cx))
-            .map(|tab| (tab.target.clone(), tab.databases.clone()))
-            .unwrap_or_default();
+        let Origin { target, databases } = from;
         let output = cx.new(|_| Output::new());
         let export_all = cx.subscribe_in(&output, window, |this, _, event, window, cx| {
             let ExportAll(what) = event;
@@ -202,11 +210,16 @@ impl QueryTab {
             sent: None,
             export: None,
             notice: None,
+            hides_results: false,
             _changes: [export_all, follow, typing],
             connections,
         };
         // The other tab may still use details from before a change.
-        tab.adopt_details(cx);
+        tab.follow_connections(cx);
+        if tab.target.is_none() {
+            // It never had the connection that is gone.
+            tab.notice = None;
+        }
         tab.set_kind(tab.query_kind(), cx);
         tab
     }
@@ -232,6 +245,13 @@ impl QueryTab {
         self.sent = None;
         self.target = None;
         self.databases.clear();
+    }
+
+    pub fn origin(&self) -> Origin {
+        Origin {
+            target: self.target.clone(),
+            databases: self.databases.clone(),
+        }
     }
 
     pub fn number(&self) -> usize {
@@ -272,6 +292,37 @@ impl QueryTab {
             .as_ref()
             .filter(|_| open)
             .map(|target| &target.connection)
+    }
+
+    /// Where it runs, or will run.
+    pub fn place(&self) -> Option<Place> {
+        let target = self.target.as_ref()?;
+        Some(Place {
+            connection: SharedString::from(&target.connection.name),
+            database: target.database.clone(),
+            connected: self.connected().is_some(),
+        })
+    }
+
+    /// `None` for a text that cannot run.
+    pub fn query_output(&self) -> Option<Entity<Output>> {
+        let is_query = self.document.kind.is_query();
+        is_query.then(|| self.output.clone())
+    }
+
+    /// `None` for a text that cannot run.
+    pub fn shows_results(&self) -> Option<bool> {
+        let is_query = self.document.kind.is_query();
+        is_query.then_some(!self.hides_results)
+    }
+
+    pub fn toggle_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hides_results = !self.hides_results;
+        if self.hides_results {
+            // Shortcuts do nothing while something hidden has the focus.
+            self.focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn has_text(&self, cx: &App) -> bool {
@@ -315,6 +366,8 @@ impl QueryTab {
         }
 
         self.document.has_run();
+        // What it says could be an error.
+        self.hides_results = false;
         let connected = self.link.as_ref().is_some_and(|link| link.connected);
         // While a lost session is being replaced, the user must still see that.
         if connected || self.link.is_none() {
@@ -820,6 +873,7 @@ impl QueryTab {
             .link
             .as_ref()
             .is_some_and(|link| link.switching.is_some());
+        let can_run = !self.is_running() && !switching;
         h_flex()
             .gap_1()
             .flex_1()
@@ -828,10 +882,14 @@ impl QueryTab {
                 Button::new("run-query")
                     .ghost()
                     .small()
-                    .icon(IconName::Play)
+                    .icon(icons::run().text_color(match can_run {
+                        true => cx.theme().primary,
+                        false => cx.theme().muted_foreground,
+                    }))
+                    .font_semibold()
                     .label("Run")
                     .tooltip_with_action("Run the selection or everything", &RunQuery, None)
-                    .disabled(self.is_running() || switching)
+                    .disabled(!can_run)
                     .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
             )
             .child(
@@ -860,6 +918,7 @@ impl QueryTab {
         let label = name.clone().unwrap_or_else(|| "Choose connection".into());
         let tab = cx.weak_entity();
         picker("choose-connection", "Connection", label)
+            .icon(icons::server().text_color(cx.theme().muted_foreground))
             .disabled(self.is_running())
             .dropdown_menu(move |menu, _, cx| match tab.upgrade() {
                 Some(tab) => connection_menu(menu, &tab, cx),
@@ -877,6 +936,7 @@ impl QueryTab {
         let busy = |link: &Link| link.switching.is_some() || !link.connected;
         let tab = cx.weak_entity();
         picker("choose-database", "Database", label)
+            .icon(icons::database().text_color(cx.theme().muted_foreground))
             .disabled(self.is_running() || self.link.as_ref().is_some_and(busy))
             .dropdown_menu(move |menu, _, cx| match tab.upgrade() {
                 Some(tab) => database_menu(menu, &tab, cx),
@@ -1065,7 +1125,7 @@ impl Render for QueryTab {
             .child(editor);
         let is_query = self.document.kind.is_query();
         let toolbar = h_flex()
-            .h_9()
+            .h(rems(2.625))
             .px_2()
             .gap_1()
             .flex_shrink_0()
@@ -1085,7 +1145,8 @@ impl Render for QueryTab {
                 )
                 .child(
                     resizable_panel()
-                        .size(px(240.))
+                        .size(px(320.))
+                        .visible(!self.hides_results)
                         .size_range(px(80.)..px(4000.))
                         .child(self.output.clone()),
                 )

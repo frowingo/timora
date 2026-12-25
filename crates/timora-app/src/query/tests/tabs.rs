@@ -215,6 +215,7 @@ fn quitting_asks_only_if_the_tabs_could_not_be_kept(cx: &mut TestAppContext) {
     // A file where the folder should be.
     fs::write(setup.tabs(), "").unwrap();
     let ui = setup.open(cx);
+    ui.click("start-query", cx);
     write(&ui, "SELECT 1", cx);
     ui.wait(cx);
     assert!(ui.has("kept-tabs-notice", cx));
@@ -253,7 +254,7 @@ fn a_query_is_saved_to_a_file(cx: &mut TestAppContext) {
     // Only saving writes the file, and it does not ask again.
     type_more(&ui, "GO", cx);
     ui.wait(cx);
-    assert_eq!(titles(&ui, cx), ["a.sql •"]);
+    assert_eq!(titles(&ui, cx), ["a.sql, unsaved"]);
     assert_eq!(fs::read_to_string(&path).unwrap(), "SELECT 1\r\n");
     save(&ui, cx);
     assert!(!cx.did_prompt_for_new_path());
@@ -262,7 +263,7 @@ fn a_query_is_saved_to_a_file(cx: &mut TestAppContext) {
 
     // Going back to what is in the file is not a change.
     type_more(&ui, "x", cx);
-    assert_eq!(titles(&ui, cx), ["a.sql •"]);
+    assert_eq!(titles(&ui, cx), ["a.sql, unsaved"]);
     undo(&ui, cx);
     assert_eq!(titles(&ui, cx), ["a.sql"]);
 
@@ -303,7 +304,7 @@ fn a_file_changed_by_others_is_not_overwritten_silently(cx: &mut TestAppContext)
     assert_eq!(title, "Overwrite “a.sql”?");
     ui.escape(cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "changed by another");
-    assert_eq!(titles(&ui, cx), ["a.sql •"]);
+    assert_eq!(titles(&ui, cx), ["a.sql, unsaved"]);
     save(&ui, cx);
     ui.answer("Overwrite", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), "SELECT 12");
@@ -336,13 +337,14 @@ fn closing_a_file_asks_only_if_it_has_changes(cx: &mut TestAppContext) {
     let (title, _) = ui.question(cx).expect("a question");
     assert_eq!(title, "Save “a.sql” before closing?");
     ui.answer("Cancel", cx);
-    assert_eq!(titles(&ui, cx), ["a.sql •"]);
+    assert_eq!(titles(&ui, cx), ["a.sql, unsaved"]);
     close(cx);
     ui.answer("Save", cx);
     assert!(!titles(&ui, cx).contains(&"a.sql".to_owned()));
     assert_eq!(fs::read_to_string(&path).unwrap(), "SELECT 12");
 
     // Also a new one can be saved from the question.
+    ui.click("start-query", cx);
     write(&ui, "SELECT 3", cx);
     close(cx);
     ui.with(cx, |window, cx| window.press("enter", cx));
@@ -350,7 +352,7 @@ fn closing_a_file_asks_only_if_it_has_changes(cx: &mut TestAppContext) {
     choose_path(&ui, Some(new.clone()), cx);
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(&new).unwrap(), "SELECT 3");
-    assert_eq!(text(&ui, cx), "");
+    assert!(ui.has("start", cx));
 }
 
 #[gpui_kit::test]
@@ -365,7 +367,7 @@ fn unsaved_changes_to_a_file_come_back(cx: &mut TestAppContext) {
     ui.quit(cx);
 
     let ui = setup.open(cx);
-    assert_eq!(titles(&ui, cx), ["clean.json", "a.sql •"]);
+    assert_eq!(titles(&ui, cx), ["clean.json", "a.sql, unsaved"]);
     assert_eq!(text(&ui, cx), "SELECT 12");
     assert_eq!(fs::read_to_string(&path).unwrap(), "SELECT 1");
     save(&ui, cx);

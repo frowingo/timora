@@ -6,12 +6,12 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariant, ButtonVariants as _},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
@@ -25,7 +25,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
 use timora_core::{DatabaseKind, Table};
@@ -60,6 +60,25 @@ pub struct Browse {
     pub connection: SavedConnection,
     pub database: String,
     pub query: String,
+}
+
+/// A table of an open connection.
+#[derive(Clone)]
+pub struct FoundTable {
+    /// The name to show.
+    pub name: SharedString,
+    pub kind: DatabaseKind,
+    connection: ConnectionId,
+    connection_name: SharedString,
+    database: String,
+    table: Table,
+}
+
+impl FoundTable {
+    /// Where it is, for example `shop, Local server`.
+    pub fn place(&self) -> SharedString {
+        format!("{}, {}", self.database, self.connection_name).into()
+    }
 }
 
 impl EventEmitter<Browse> for Explorer {}
@@ -98,6 +117,11 @@ fn place_id(connection: ConnectionId, place: &Place) -> SharedString {
         Place::Database(database) => format!("{connection}/{database:?}"),
     }
     .into()
+}
+
+fn table_id(place: &SharedString, table: &Table) -> SharedString {
+    let Table { schema, name } = table;
+    format!("{place}/{schema:?}/{name:?}").into()
 }
 
 impl Explorer {
@@ -228,6 +252,50 @@ impl Explorer {
     fn open_table(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(browse) = self.browse(row, cx) {
             cx.emit(browse);
+        }
+    }
+
+    /// The tables that are loaded, in the order of the sidebar.
+    pub fn tables(&self, cx: &App) -> Vec<FoundTable> {
+        let saved = self.connections.read(cx).list().unwrap_or_default();
+        let catalogs = saved.iter().filter_map(|saved| self.catalog(saved.id));
+        let catalogs = catalogs.map(|catalog| catalog.read(cx));
+        catalogs
+            .filter(|catalog| catalog.is_connected())
+            .flat_map(|catalog| {
+                let connection = catalog.connection();
+                catalog.tables().map(|(database, counted)| FoundTable {
+                    name: counted.label.clone(),
+                    kind: connection.kind,
+                    connection: connection.id,
+                    connection_name: SharedString::from(&connection.name),
+                    database: database.to_owned(),
+                    table: counted.table.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Selects a table in the sidebar, and opens it if its database can do that.
+    pub fn show_table(&mut self, found: &FoundTable, cx: &mut Context<Self>) {
+        let Some(catalog) = self.catalog(found.connection).cloned() else {
+            return;
+        };
+        let place = Place::Database(found.database.clone());
+        catalog.update(cx, |catalog, cx| {
+            catalog.expand(&Place::Server, cx);
+            catalog.expand(&place, cx);
+        });
+        self.update_tree(cx);
+        let id = table_id(&place_id(found.connection, &place), &found.table);
+        self.tree.update(cx, |tree, cx| {
+            if let Some(index) = tree.index_of(&id) {
+                tree.set_selected_index(Some(index), cx);
+                tree.scroll_to_item(index, ScrollStrategy::Center);
+            }
+        });
+        if let Some(row) = self.rows.get(&id).cloned() {
+            self.open_table(&row, cx);
         }
     }
 
@@ -398,8 +466,7 @@ impl Explorer {
             View::Contents(Contents::Tables(tables)) => {
                 item.children(tables.iter().enumerate().map(|(index, counted)| {
                     let name = counted.label.clone();
-                    let Table { schema, name: own } = &counted.table;
-                    let id = SharedString::from(format!("{id}/{schema:?}/{own:?}"));
+                    let id = table_id(&id, &counted.table);
                     let label = match counted.rows {
                         Some(rows) => format!("{name}, {rows} {unit}").into(),
                         None => name.clone(),
@@ -414,12 +481,12 @@ impl Explorer {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .h_9()
+            .h_10()
             .pl_3()
-            .pr_1()
+            .pr_2()
             .flex_shrink_0()
             .text_sm()
-            .child(div().flex_1().child("Connections"))
+            .child(div().flex_1().font_semibold().child("Connections"))
             .child(
                 Button::new("refresh")
                     .ghost()
@@ -543,9 +610,11 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
     let id = &entry.item().id;
     let item = ListItem::new(id.clone())
         .h_7()
+        .mx_1p5()
+        .rounded(cx.theme().radius)
         .py_0()
-        .pr_1()
-        .pl(rems(0.5 + entry.depth() as f32 * 0.75))
+        .pr_2()
+        .pl(rems(0.25 + entry.depth() as f32 * 0.75))
         .text_sm();
     let this = explorer.read(cx);
     let Some(row) = this.rows.get(id) else {
@@ -572,21 +641,46 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                         && !matches!(catalog.view(&row.place), View::Loading)
                 });
             let incomplete = catalog.is_some_and(|catalog| catalog.warning(&row.place).is_some());
-            let connected = catalog.is_some_and(Catalog::is_connected);
+            let state = catalog.and_then(|catalog| match catalog.is_connected() {
+                true => Some(cx.theme().success),
+                false => catalog.problem(&Place::Server).map(|_| cx.theme().danger),
+            });
             item.child(
                 line.child(slot().child(Icon::new(arrow).xsmall().text_color(muted)))
-                    .child(slot().child(match is_connection {
-                        true => {
-                            let kind = this.kind(row.connection, cx);
-                            kind.map_or_else(icons::database, icons::connection)
-                                .size_4()
-                                .text_color(match connected {
-                                    true => cx.theme().success,
+                    .child(
+                        slot().child(match is_connection {
+                            true => {
+                                let kind = this.kind(row.connection, cx);
+                                let icon = kind.map_or_else(icons::database, icons::connection);
+                                let connected = catalog.is_some_and(Catalog::is_connected);
+                                let icon = icon.size_4().text_color(match connected {
+                                    true => cx.theme().sidebar_foreground,
                                     false => muted,
-                                })
-                        }
-                        false => icons::database().small().text_color(muted),
-                    }))
+                                });
+                                // Not connected is normal and has no dot.
+                                let dot = state.map(|color| {
+                                    div()
+                                        .absolute()
+                                        .right(px(-3.))
+                                        .bottom(px(-2.))
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(cx.theme().sidebar)
+                                        .bg(color)
+                                });
+                                div()
+                                    .relative()
+                                    .child(icon)
+                                    .children(dot)
+                                    .into_any_element()
+                            }
+                            false => icons::database()
+                                .small()
+                                .text_color(muted)
+                                .into_any_element(),
+                        }),
+                    )
                     .child(name)
                     .when(busy, |line| line.child(Spinner::new().xsmall()))
                     .when(incomplete, |line| {
@@ -623,7 +717,6 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                         line.child(
                             div()
                                 .flex_shrink_0()
-                                .pr_1()
                                 .text_xs()
                                 .text_color(muted)
                                 .child(rows.to_string()),

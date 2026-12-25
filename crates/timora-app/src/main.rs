@@ -4,9 +4,12 @@ mod commands;
 mod connections;
 mod explorer;
 mod icons;
+mod keys;
 mod query;
+mod search;
 #[cfg(test)]
 mod testing;
+mod theme;
 mod workspace;
 
 use std::{rc::Rc, sync::Arc};
@@ -19,6 +22,7 @@ use timora_drivers::{MongoDb, SqlServer};
 use crate::{
     connections::{ConnectionFile, Connections, Keychain},
     query::TabFolder,
+    theme::ThemeChoice,
     workspace::Workspace,
 };
 
@@ -51,10 +55,15 @@ fn main() -> std::io::Result<()> {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..TitleBar::window_options()
             };
-            let tabs = cx.background_spawn(async { TabFolder::open(TabFolder::standard_root()) });
+            let kept = cx.background_spawn(async {
+                let theme = ThemeChoice::load(ThemeChoice::standard_path());
+                (theme, TabFolder::open(TabFolder::standard_root()))
+            });
             cx.spawn(async move |cx| {
-                let tabs = tabs.await;
+                let (theme, tabs) = kept.await;
                 let window = cx.update(|cx| {
+                    theme::init(theme, cx);
+                    commands::set_menus(cx);
                     gpui_kit::open_window(options, cx, move |window, cx| {
                         window.set_window_title("Timora");
                         cx.new(|cx| Workspace::new(connections, tabs, window, cx))
