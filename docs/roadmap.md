@@ -24,7 +24,7 @@ simple queries without the app ever freezing.
 - [x] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
 - [ ] Edit a saved connection
-- [ ] Explorer: databases, schemas, tables, estimated row counts
+- [x] Explorer: databases, schemas, tables, estimated row counts
 - [ ] Run a query, show results in a virtualised table, show messages
 - [ ] Cancel a running query from the interface. If the session ends, reconnect
   and say that it was reset

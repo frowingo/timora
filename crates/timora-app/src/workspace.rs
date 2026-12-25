@@ -1,6 +1,6 @@
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window,
+    Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Theme, TitleBar,
         resizable::{h_resizable, resizable_panel},
@@ -23,7 +23,7 @@ pub struct Workspace {
     connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
-    _appearance: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Workspace {
@@ -33,19 +33,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         Theme::sync_system_appearance(Some(window), cx);
+        let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
         Self {
-            explorer: cx.new(|cx| Explorer::new(connections.clone(), cx)),
             connections,
             queries: cx.new(|cx| QueryPane::new(window, cx)),
-            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
-            }),
+            _subscriptions: [
+                cx.observe_window_appearance(window, |_, window, cx| {
+                    Theme::sync_system_appearance(Some(window), cx);
+                }),
+                // The status bar says what is connected.
+                cx.observe(&explorer, |_, _, cx| cx.notify()),
+            ],
+            explorer,
         }
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = match self.explorer.read(cx).connected(cx).as_slice() {
+            [] => SharedString::from("Not connected"),
+            [name] => format!("Connected to {name}").into(),
+            names => format!("Connected to {} servers", names.len()).into(),
+        };
         v_flex()
             .id("workspace")
             .size_full()
@@ -76,6 +86,6 @@ impl Render for Workspace {
                         .child(resizable_panel().child(self.queries.clone())),
                 ),
             )
-            .child(StatusBar::new().left("Not connected"))
+            .child(StatusBar::new().left(status))
     }
 }

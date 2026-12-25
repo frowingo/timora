@@ -1,35 +1,319 @@
+//! The sidebar listing connections and what they contain.
+
+mod catalog;
+
+use std::collections::HashMap;
+
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariant, ButtonVariants as _},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        list::ListItem,
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         notification::Notification,
+        spinner::Spinner,
+        tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
+    rems,
 };
 
-use crate::connections::{AddConnection, Connections, SavedConnection, open_form};
+use crate::connections::{
+    AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form,
+};
+use catalog::{Catalog, Contents, Place, View};
 
-/// The sidebar listing connections and what they contain.
+actions!(explorer, [Refresh]);
+
+const KEY_CONTEXT: &str = "Explorer";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("f5", Refresh, Some(KEY_CONTEXT))]);
+}
+
 pub struct Explorer {
     connections: Entity<Connections>,
+    /// Connections that are open, being opened, or failed to open.
+    open: HashMap<ConnectionId, OpenConnection>,
+    /// Shows `rows`, and owns the selection and the scroll position.
+    tree: Entity<TreeState>,
+    /// What each visible row of the tree stands for.
+    rows: HashMap<SharedString, Row>,
+    _subscriptions: [Subscription; 2],
+}
+
+struct OpenConnection {
+    catalog: Entity<Catalog>,
     _changes: Subscription,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    connection: ConnectionId,
+    /// The place itself, or the one that contains the table or the note.
+    place: Place,
+    kind: RowKind,
+    /// What the row shows. The label of its tree item is what a screen reader
+    /// says, which can be more.
+    text: SharedString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Place,
+    /// The position in the list of tables.
+    Table(usize),
+    Loading,
+    Empty,
+    Failed,
+}
+
+/// Identifies a place across changes. Quoting the names keeps a name with a
+/// slash apart from two names.
+fn place_id(connection: ConnectionId, place: &Place) -> SharedString {
+    match place {
+        Place::Server => format!("{connection}"),
+        Place::Database(database) => format!("{connection}/{database:?}"),
+        Place::Schema { database, schema } => format!("{connection}/{database:?}/{schema:?}"),
+    }
+    .into()
 }
 
 impl Explorer {
     pub fn new(connections: Entity<Connections>, cx: &mut Context<Self>) -> Self {
-        Self {
-            _changes: cx.observe(&connections, |_, _, cx| cx.notify()),
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let subscriptions = [
+            cx.observe(&connections, |this, _, cx| this.show_connections(cx)),
+            cx.subscribe(&tree, |this, _, event, cx| this.toggled(event, cx)),
+        ];
+        let mut explorer = Self {
             connections,
+            open: HashMap::new(),
+            tree,
+            rows: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        explorer.show_connections(cx);
+        explorer
+    }
+
+    /// The names of the connections that are open.
+    pub fn connected(&self, cx: &App) -> Vec<SharedString> {
+        let connections = self.connections.read(cx).list().unwrap_or_default();
+        connections
+            .iter()
+            .filter(|connection| {
+                self.catalog(connection.id)
+                    .is_some_and(|catalog| catalog.read(cx).is_connected())
+            })
+            .map(|connection| SharedString::from(&connection.name))
+            .collect()
+    }
+
+    fn catalog(&self, connection: ConnectionId) -> Option<&Entity<Catalog>> {
+        self.open.get(&connection).map(|open| &open.catalog)
+    }
+
+    fn saved(&self, id: ConnectionId, cx: &App) -> Option<SavedConnection> {
+        let connections = self.connections.read(cx).list()?;
+        connections
+            .iter()
+            .find(|connection| connection.id == id)
+            .cloned()
+    }
+
+    /// Follows a change to the list. A deleted connection is closed.
+    fn show_connections(&mut self, cx: &mut Context<Self>) {
+        let connections = self.connections.read(cx).list().unwrap_or_default();
+        self.open
+            .retain(|id, _| connections.iter().any(|connection| connection.id == *id));
+        self.update_tree(cx);
+    }
+
+    fn toggled(&mut self, event: &TreeEvent, cx: &mut Context<Self>) {
+        let (id, expanded) = match event {
+            TreeEvent::Expanded(id) => (id, true),
+            TreeEvent::Collapsed(id) => (id, false),
+        };
+        let Some(row) = self.rows.get(id).cloned() else {
+            return;
+        };
+        match (self.catalog(row.connection).cloned(), expanded) {
+            (Some(catalog), true) => {
+                catalog.update(cx, |catalog, cx| catalog.expand(&row.place, cx));
+            }
+            (Some(catalog), false) => {
+                catalog.update(cx, |catalog, cx| catalog.collapse(&row.place, cx));
+            }
+            (None, _) => self.connect(row.connection, cx),
+        }
+    }
+
+    fn connect(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        let Some(connection) = self.saved(id, cx) else {
+            return;
+        };
+        let connections = self.connections.clone();
+        let catalog = cx.new(|cx| Catalog::open(connection, connections, cx));
+        let changes = cx.observe(&catalog, |this, _, cx| this.update_tree(cx));
+        self.open.insert(
+            id,
+            OpenConnection {
+                catalog,
+                _changes: changes,
+            },
+        );
+        self.update_tree(cx);
+    }
+
+    fn disconnect(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        self.open.remove(&id);
+        self.update_tree(cx);
+    }
+
+    /// Loads a place again, or connects again if the connection is closed.
+    fn refresh(&mut self, row: &Row, cx: &mut Context<Self>) {
+        match self.catalog(row.connection).cloned() {
+            Some(catalog) => catalog.update(cx, |catalog, cx| catalog.refresh(&row.place, cx)),
+            None => self.connect(row.connection, cx),
+        }
+    }
+
+    fn cancel(&mut self, row: &Row, cx: &mut Context<Self>) {
+        let Some(catalog) = self.catalog(row.connection).cloned() else {
+            return;
+        };
+        if catalog.read(cx).is_connected() {
+            catalog.update(cx, |catalog, cx| catalog.cancel(&row.place, cx));
+        } else {
+            self.disconnect(row.connection, cx);
+        }
+    }
+
+    fn selected(&self, cx: &App) -> Option<&Row> {
+        let item = self.tree.read(cx).selected_item()?;
+        self.rows.get(&item.id)
+    }
+
+    /// Rebuilds the rows. Only what is expanded gets any, and only rows on the
+    /// screen are drawn.
+    fn update_tree(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .tree
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.clone());
+        // If the row goes away, the nearest one above it is selected instead.
+        let mut above = Vec::new();
+        if let Some(row) = selected.as_ref().and_then(|id| self.rows.get(id)) {
+            let mut place = Some(row.place.clone());
+            while let Some(current) = place {
+                above.push(place_id(row.connection, &current));
+                place = current.parent();
+            }
+        }
+
+        self.rows.clear();
+        let connections: Vec<_> = self
+            .connections
+            .read(cx)
+            .list()
+            .unwrap_or_default()
+            .iter()
+            .map(|connection| (connection.id, SharedString::from(&connection.name)))
+            .collect();
+        let items: Vec<_> = connections
+            .into_iter()
+            .map(|(id, name)| self.place_item(id, Place::Server, name, cx))
+            .collect();
+
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(items, cx);
+            let index = selected
+                .iter()
+                .chain(&above)
+                .find_map(|id| tree.index_of(id));
+            tree.set_selected_index(index, cx);
+        });
+        cx.notify();
+    }
+
+    fn place_item(
+        &mut self,
+        connection: ConnectionId,
+        place: Place,
+        text: SharedString,
+        cx: &App,
+    ) -> TreeItem {
+        let catalog = self.catalog(connection).cloned();
+        let catalog = catalog.as_ref().map(|catalog| catalog.read(cx));
+        let id = place_id(connection, &place);
+        let row = |kind, text| Row {
+            connection,
+            place: place.clone(),
+            kind,
+            text,
+        };
+
+        let connected = catalog.is_some_and(Catalog::is_connected);
+        let label = match place {
+            Place::Server if connected => format!("{text}, connected").into(),
+            _ => text.clone(),
+        };
+        self.rows.insert(id.clone(), row(RowKind::Place, text));
+        let item = TreeItem::new(id.clone(), label).folder(true);
+        let Some(catalog) = catalog.filter(|catalog| catalog.is_expanded(&place)) else {
+            return item;
+        };
+        let item = item.expanded(true);
+
+        let mut note = |kind, text: &'static str| {
+            let id = SharedString::from(format!("{id}#{kind:?}"));
+            self.rows.insert(id.clone(), row(kind, text.into()));
+            TreeItem::new(id, text)
+        };
+        match catalog.view(&place) {
+            View::Loading if connected => {
+                item.child(note(RowKind::Loading, "Loading").disabled(true))
+            }
+            View::Loading => item.child(note(RowKind::Loading, "Connecting").disabled(true)),
+            View::Failed(problem) => item.child(note(RowKind::Failed, problem.title)),
+            View::Contents(Contents::Tables(tables)) if tables.is_empty() => {
+                item.child(note(RowKind::Empty, "No tables").disabled(true))
+            }
+            View::Contents(Contents::Places(places)) if places.is_empty() => {
+                let text = match place {
+                    Place::Server => "No databases",
+                    _ => "No schemas",
+                };
+                item.child(note(RowKind::Empty, text).disabled(true))
+            }
+            View::Contents(Contents::Places(places)) => item.children(places.iter().map(|child| {
+                let text = SharedString::from(child.name().to_owned());
+                self.place_item(connection, child.clone(), text, cx)
+            })),
+            View::Contents(Contents::Tables(tables)) => {
+                item.children(tables.iter().enumerate().map(|(index, counted)| {
+                    let name = SharedString::from(&counted.table.name);
+                    let id = SharedString::from(format!("{id}#{name:?}"));
+                    let label = match counted.rows {
+                        Some(rows) => format!("{name}, {rows} rows").into(),
+                        None => name.clone(),
+                    };
+                    self.rows
+                        .insert(id.clone(), row(RowKind::Table(index), name));
+                    TreeItem::new(id, label)
+                }))
+            }
         }
     }
 
@@ -39,9 +323,18 @@ impl Explorer {
             .pl_3()
             .pr_1()
             .flex_shrink_0()
-            .justify_between()
             .text_sm()
-            .child("Connections")
+            .child(div().flex_1().child("Connections"))
+            .child(
+                Button::new("refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .accessibility_label("Refresh")
+                    .tooltip_with_action("Refresh", &Refresh, Some(KEY_CONTEXT))
+                    .disabled(self.selected(cx).is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
+            )
             .child(
                 Button::new("add-connection")
                     .ghost()
@@ -53,6 +346,12 @@ impl Explorer {
                         open_form(&this.connections, window, cx);
                     })),
             )
+    }
+
+    fn refresh_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected(cx).cloned() {
+            self.refresh(&row, cx);
+        }
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -75,79 +374,277 @@ impl Explorer {
             )
     }
 
-    fn render_connection(&self, connection: &SavedConnection, cx: &App) -> impl IntoElement {
-        let id = connection.id;
-        let name = SharedString::from(&connection.name);
-        let delete = {
-            let connections = self.connections.clone();
-            let connection = connection.clone();
-            move |window: &mut Window, cx: &mut App| {
-                confirm_delete(&connections, &connection, window, cx);
-            }
-        };
-        h_flex()
-            .id(format!("connection-{id}"))
-            .role(gpui_kit::Role::ListItem)
-            .aria_label(name.clone())
-            .test_support()
-            .pl_3()
-            .pr_1()
-            .py_1()
-            .gap_2()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .child(div().truncate().child(name.clone()))
-                    .when(connection.name != connection.host, |this| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(SharedString::from(&connection.host)),
-                        )
-                    }),
-            )
-            .child(
-                Button::new(format!("connection-menu-{id}"))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Ellipsis)
-                    .accessibility_label(format!("Commands for {name}"))
-                    .dropdown_menu(move |menu, _, _| {
-                        let delete = delete.clone();
-                        menu.item(
-                            PopupMenuItem::new("Delete…")
-                                .danger()
-                                .on_click(move |_, window, cx| delete(window, cx)),
-                        )
-                    }),
-            )
-    }
-
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.connections.read(cx).list() {
             // Reading the file takes a moment. Saying "No connections" first
             // would be wrong for most starts.
-            None => div().into_any_element(),
+            None => div().flex_1().into_any_element(),
             Some([]) => self.render_empty(cx).into_any_element(),
-            Some(connections) => v_flex()
-                .id("connections")
-                .role(gpui_kit::Role::List)
-                .aria_label("Connections")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .children(
-                    connections
-                        .iter()
-                        .map(|connection| self.render_connection(connection, cx)),
-                )
-                .into_any_element(),
+            Some(_) => {
+                let explorer = cx.entity();
+                let menu_explorer = cx.weak_entity();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        tree(&self.tree, move |_, entry, _, _, cx| {
+                            render_row(&explorer, entry, cx)
+                        })
+                        .context_menu(move |_, entry, menu, _, cx| {
+                            let Some(explorer) = menu_explorer.upgrade() else {
+                                return menu;
+                            };
+                            match explorer.read(cx).rows.get(&entry.item().id).cloned() {
+                                Some(row) => build_menu(menu, &explorer, &row, cx),
+                                None => menu,
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            }
         }
     }
+
+    /// The whole text of a problem, because a row has room for a few words.
+    fn render_problem(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let row = self.selected(cx)?;
+        let Problem { title, message } =
+            self.catalog(row.connection)?.read(cx).problem(&row.place)?;
+        Some(
+            div()
+                .id("explorer-problem")
+                .role(gpui_kit::Role::Group)
+                .aria_label(*title)
+                .test_support()
+                .flex_shrink_0()
+                .p_2()
+                .child(Alert::error("alert", message.clone()).title(*title)),
+        )
+    }
+}
+
+fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListItem {
+    let id = &entry.item().id;
+    let item = ListItem::new(id.clone())
+        .h_7()
+        .py_0()
+        .pr_1()
+        .pl(rems(0.5 + entry.depth() as f32 * 0.75))
+        .text_sm();
+    let this = explorer.read(cx);
+    let Some(row) = this.rows.get(id) else {
+        return item;
+    };
+    let catalog = this.catalog(row.connection).map(|open| open.read(cx));
+    let muted = cx.theme().muted_foreground;
+    let name = div().flex_1().min_w_0().truncate().child(row.text.clone());
+    let line = h_flex().w_full().gap_1();
+    // Lines up with the names of rows that have an arrow.
+    let indent = div().w_4().flex_shrink_0();
+
+    match row.kind {
+        RowKind::Place => {
+            let is_connection = row.place == Place::Server;
+            let arrow = match entry.is_expanded() {
+                true => IconName::ChevronDown,
+                false => IconName::ChevronRight,
+            };
+            let busy = entry.is_expanded()
+                && catalog.is_some_and(|catalog| {
+                    catalog.is_listing(&row.place)
+                        && !matches!(catalog.view(&row.place), View::Loading)
+                });
+            let uncounted =
+                catalog.is_some_and(|catalog| catalog.counts_problem(&row.place).is_some());
+            let connected = catalog.is_some_and(Catalog::is_connected);
+            item.child(
+                line.child(Icon::new(arrow).xsmall().text_color(muted))
+                    .when(is_connection, |line| {
+                        line.child(Icon::new(IconName::HardDrive).small().text_color(
+                            match connected {
+                                true => cx.theme().success,
+                                false => muted,
+                            },
+                        ))
+                    })
+                    .child(name)
+                    .when(busy, |line| line.child(Spinner::new().xsmall()))
+                    .when(uncounted, |line| {
+                        line.child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(cx.theme().warning),
+                        )
+                    })
+                    .when(is_connection, |line| {
+                        line.child(connection_menu(explorer.downgrade(), row))
+                    }),
+            )
+        }
+        RowKind::Table(index) => {
+            let rows = catalog
+                .and_then(|catalog| catalog.table(&row.place, index))
+                .and_then(|counted| counted.rows);
+            item.child(
+                line.child(indent)
+                    .child(name)
+                    .when_some(rows, |line, rows| {
+                        line.child(
+                            div()
+                                .flex_shrink_0()
+                                .pr_1()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(rows.to_string()),
+                        )
+                    }),
+            )
+        }
+        RowKind::Loading => item.child(line.child(Spinner::new().xsmall()).child(name).child(
+            row_button(
+                "cancel-loading",
+                "Cancel",
+                explorer,
+                row,
+                |this, row, cx| {
+                    this.cancel(row, cx);
+                },
+            ),
+        )),
+        RowKind::Empty => item.child(line.child(indent).child(name)),
+        RowKind::Failed => {
+            let connected = catalog.is_some_and(Catalog::is_connected);
+            let again = match connected {
+                true => "Retry",
+                false => "Connect",
+            };
+            item.child(
+                line.child(
+                    Icon::new(IconName::CircleX)
+                        .xsmall()
+                        .text_color(cx.theme().danger),
+                )
+                .child(name)
+                .child(row_button(
+                    "retry",
+                    again,
+                    explorer,
+                    row,
+                    |this, row, cx| {
+                        this.refresh(row, cx);
+                    },
+                )),
+            )
+        }
+    }
+}
+
+fn row_button(
+    id: &'static str,
+    label: &'static str,
+    explorer: &Entity<Explorer>,
+    row: &Row,
+    action: impl Fn(&mut Explorer, &Row, &mut Context<Explorer>) + 'static,
+) -> Button {
+    let explorer = explorer.downgrade();
+    let row = row.clone();
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .label(label)
+        .on_click(move |_, _, cx| {
+            // The row would take the click too.
+            cx.stop_propagation();
+            // Fails only when the window is closing.
+            let _ = explorer.update(cx, |explorer, cx| action(explorer, &row, cx));
+        })
+}
+
+/// The same commands as the context menu, where they can be seen.
+fn connection_menu(explorer: WeakEntity<Explorer>, row: &Row) -> impl IntoElement {
+    let id = format!("connection-menu-{}", row.connection);
+    let label = format!("Commands for {}", row.text);
+    let row = row.clone();
+    div()
+        // Opening the menu must not connect.
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation()
+        })
+        .child(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(IconName::Ellipsis)
+                .accessibility_label(label)
+                .dropdown_menu(move |menu, _, cx| match explorer.upgrade() {
+                    Some(explorer) => build_menu(menu, &explorer, &row, cx),
+                    None => menu,
+                }),
+        )
+}
+
+fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App) -> PopupMenu {
+    let this = explorer.read(cx);
+    let catalog = this.catalog(row.connection).map(|open| open.read(cx));
+    let command = |label: &'static str, action: fn(&mut Explorer, &Row, &mut Context<Explorer>)| {
+        let explorer = explorer.downgrade();
+        let row = row.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = explorer.update(cx, |explorer, cx| action(explorer, &row, cx));
+        })
+    };
+    let Some(catalog) = catalog else {
+        return menu
+            .item(command("Connect", |this, row, cx| {
+                this.connect(row.connection, cx)
+            }))
+            .separator()
+            .item(delete_command(explorer, row));
+    };
+    let loading = catalog.is_loading(&row.place);
+    let closed = !catalog.is_connected() && !loading;
+    menu.when(loading, |menu| {
+        menu.item(command("Cancel loading", |this, row, cx| {
+            this.cancel(row, cx)
+        }))
+    })
+    .when(closed, |menu| {
+        menu.item(command("Connect", |this, row, cx| this.refresh(row, cx)))
+    })
+    .when(catalog.is_connected(), |menu| {
+        menu.item(
+            command("Refresh", |this, row, cx| this.refresh(row, cx)).action(Box::new(Refresh)),
+        )
+    })
+    .when(
+        row.place == Place::Server && row.kind == RowKind::Place,
+        |menu| {
+            menu.when(catalog.is_connected(), |menu| {
+                menu.item(command("Disconnect", |this, row, cx| {
+                    this.disconnect(row.connection, cx);
+                }))
+            })
+            .separator()
+            .item(delete_command(explorer, row))
+        },
+    )
+}
+
+fn delete_command(explorer: &Entity<Explorer>, row: &Row) -> PopupMenuItem {
+    let explorer = explorer.downgrade();
+    let id = row.connection;
+    PopupMenuItem::new("Delete…")
+        .danger()
+        .on_click(move |_, window, cx| {
+            let Some(explorer) = explorer.upgrade() else {
+                return;
+            };
+            let explorer = explorer.read(cx);
+            let connections = explorer.connections.clone();
+            if let Some(connection) = explorer.saved(id, cx) {
+                confirm_delete(&connections, &connection, window, cx);
+            }
+        })
 }
 
 /// Asks first, because the password cannot be brought back.
@@ -197,6 +694,8 @@ impl Render for Explorer {
             .size_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_selected(cx)))
             .child(self.render_header(cx))
             .when_some(notice, |this, notice| {
                 this.child(
@@ -214,5 +713,9 @@ impl Render for Explorer {
                 )
             })
             .child(self.render_list(cx))
+            .children(self.render_problem(cx))
     }
 }
+
+#[cfg(test)]
+mod tests;

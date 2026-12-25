@@ -4,6 +4,7 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::{
     connections::AddConnection,
+    explorer,
     query::{CloseQuery, NewQuery},
 };
 
@@ -28,6 +29,7 @@ macro_rules! shortcut {
 /// The menu copies its shortcuts from the keymap when it is built, so the
 /// bindings must come first.
 pub fn init(cx: &mut App) {
+    explorer::init(cx);
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
@@ -51,7 +53,7 @@ mod tests {
         AppContext as _, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
     };
 
-    use crate::{connections::tests::Setup, workspace::Workspace};
+    use crate::{testing::Setup, workspace::Workspace};
 
     #[gpui_kit::test]
     fn shortcuts_open_and_close_queries(cx: &mut TestAppContext) {

@@ -79,8 +79,25 @@ the file, the keychain, the runtime and the driver, and tests replace them.
   be read, or that a newer Timora wrote, is left alone and changes are refused.
 - Saving stores the password first, deleting removes it first. If the keychain
   refuses, the list does not change and the user sees why.
-- `Passwords` can only save and delete. Add reading when a saved connection is
-  opened.
+- A password is read only when connecting, by `Connections::open`, because the
+  system may ask the user. A missing password is an error with its own message.
+
+## Explorer
+
+`Catalog` in `timora-app/src/explorer/catalog.rs` holds one open connection: its
+session, what has been loaded and what is loading. `Explorer` turns the catalogs
+into rows for the kit's tree, which draws only the visible ones.
+
+- A level loads when it is expanded and is kept until it is refreshed.
+  Refreshing reloads what is visible below it and forgets the rest.
+- The session runs one request at a time, so row counts wait until no list is
+  loading. A running count is cancelled when a list is needed, and repeated
+  afterwards. A failed count leaves the list as it is and shows a warning.
+- Dropping a catalog closes its connection. Disconnecting and deleting do that.
+- A lost connection is noticed at the next request, not while idle. What was
+  expanded is loaded again after connecting again.
+- The label of a tree item is what a screen reader says, for example
+  `orders, ~1.2M rows`. `ListItem` has no role, so a label there is not read.
 
 ## Row counts
 

@@ -16,6 +16,10 @@ pub trait Passwords {
         cx: &App,
     ) -> Task<Result<(), String>>;
 
+    /// Reads a password, or `None` when there is none. Call it only when the
+    /// password is needed, because the system may ask the user.
+    fn load(&self, id: ConnectionId, cx: &App) -> Task<Result<Option<SecretString>, String>>;
+
     /// Deletes a password. Succeeds when there is none.
     fn delete(&self, id: ConnectionId, cx: &App) -> Task<Result<(), String>>;
 }
@@ -34,6 +38,18 @@ impl Passwords for Keychain {
     ) -> Task<Result<(), String>> {
         let save = cx.write_credentials(&address(id), user, password.expose_secret().as_bytes());
         cx.spawn(async move |_| save.await.map_err(|error| error.to_string()))
+    }
+
+    fn load(&self, id: ConnectionId, cx: &App) -> Task<Result<Option<SecretString>, String>> {
+        let load = cx.read_credentials(&address(id));
+        cx.spawn(async move |_| match load.await {
+            Ok(Some((_, password))) => String::from_utf8(password)
+                .map(|password| Some(SecretString::from(password)))
+                // The error itself would contain the password.
+                .map_err(|_| "It is not text.".to_owned()),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        })
     }
 
     fn delete(&self, id: ConnectionId, cx: &App) -> Task<Result<(), String>> {
