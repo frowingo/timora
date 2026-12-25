@@ -1,7 +1,7 @@
 # Design
 
 How Timora should look: an icon, two themes and the frame of the main window.
-The themes, the window and the start screen are in the app. The icon is not. The steps are in [`docs/roadmap.md`](../roadmap.md),
+The themes, the window and the start screen are in the app, and the main icon is in the bundle. The steps are in [`docs/roadmap.md`](../roadmap.md),
 under "Interface design".
 
 The editable drawings are on a
@@ -32,7 +32,7 @@ another crate, and write it down in `docs/decisions/`.
 
 | File in `icons/` | Use |
 | --- | --- |
-| `app-icon-morpho.svg` | **The main app icon**, for the bundle and the Morpho theme. 1024 by 1024 with the margin macOS expects |
+| `app-icon-morpho.svg` | **The main app icon**, for the bundle and the Morpho theme. 1024 by 1024 with the margin macOS expects. `crates/timora-app/macos/icon.png` is a picture of it in that size; draw it again after a change |
 | `app-icon-monarch.svg` | The app icon while the Monarch theme is chosen, same size |
 | `timora-{theme}-{mode}.svg` | The mark in colour, on a background of that mode |
 | `timora-small.svg` | 20 pixels and smaller: no antennae or brackets, two disks |

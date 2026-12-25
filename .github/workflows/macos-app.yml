@@ -1,0 +1,112 @@
+# Builds the installable app. See docs/releasing.md.
+#
+# A tag such as v0.1.0 builds it signed and checked by Apple, and prepares a draft
+# release. A pull request that changes how it is built only tries it, without secrets.
+name: macOS app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/package-macos.sh
+      - crates/timora-app/macos/**
+      - .github/workflows/macos-app.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version
+        if: github.event_name == 'push'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Certificate and key
+        if: github.event_name != 'pull_request'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "The secrets of docs/releasing.md are missing." >&2
+            # Trying the build by hand works without them. A release does not.
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
+            exit
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -t 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          echo "TIMORA_NOTARY_KEY_FILE=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          TIMORA_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          TIMORA_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: scripts/package-macos.sh ${TIMORA_NOTARY_KEY_FILE:+--notarize}
+      - name: The app in the image starts
+        run: |
+          hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/image" target/macos/Timora-*.dmg
+          app="$RUNNER_TEMP/image/Timora.app"
+          test -L "$RUNNER_TEMP/image/Applications"
+          codesign --verify --strict "$app"
+          lipo "$app/Contents/MacOS/timora" -verify_arch arm64 x86_64
+          open "$app"
+          sleep 15
+          pgrep -x timora
+          screencapture -x target/macos/running.png || true
+          osascript -e 'quit app "Timora"' || pkill -x timora
+          sleep 3
+          hdiutil detach -force -quiet "$RUNNER_TEMP/image"
+          ls -lh target/macos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Timora
+          path: |
+            target/macos/*.dmg
+            target/macos/running.png
+          if-no-files-found: error
+      - name: Remove the certificate and the key
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Timora
+      # A draft: the owner looks at it and publishes it.
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "Timora ${GITHUB_REF_NAME#v}" Timora-*.dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
