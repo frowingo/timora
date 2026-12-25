@@ -1,7 +1,7 @@
 use gpui_kit::{
     App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, actions,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Root, Selectable as _, Sizable as _, TitleBar,
@@ -77,6 +77,8 @@ pub struct Workspace {
     searching: Option<(Entity<search::Search>, Subscription)>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
+    /// The user agreed to lose changed rows that are not saved.
+    rows_may_go: bool,
     _subscriptions: [Subscription; 9],
 }
 
@@ -108,6 +110,7 @@ impl Workspace {
             shows_sidebar: true,
             searching: None,
             closing: None,
+            rows_may_go: false,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
                     theme::follow_system(window, cx);
@@ -170,6 +173,14 @@ impl Workspace {
         if self.closing.is_some() {
             return false;
         }
+        let show = |pane: &mut QueryPane, cx: &mut Context<_>| pane.show_unsaved_rows(window, cx);
+        if !self.rows_may_go && self.queries.update(cx, show) {
+            // Another question, or this one, can be open already.
+            if !window.has_active_dialog(cx) {
+                ask_to_lose_rows(cx.weak_entity(), window, cx);
+            }
+            return false;
+        }
         let Some(save) = self.queries.update(cx, |pane, cx| pane.save_tabs(cx)) else {
             self.queries.update(cx, |pane, cx| pane.cancel_all(cx));
             return true;
@@ -182,6 +193,7 @@ impl Workspace {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing = None;
+                this.rows_may_go = false;
                 match saved {
                     Err(error) if this.queries.read(cx).has_unsaved_text(cx) => {
                         ask_to_quit(error, window, cx);
@@ -466,6 +478,27 @@ impl Workspace {
 }
 
 /// Only if the open tabs could not be kept.
+/// Changed rows are nowhere else, unlike the text of a query.
+fn ask_to_lose_rows(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let workspace = workspace.clone();
+        alert
+            .title("Quit without saving the changed rows?")
+            .description("They are not in the database and will be lost.")
+            .show_cancel(true)
+            .ok_text("Quit")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, window, cx| {
+                // Fails only when the window is closing.
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.rows_may_go = true;
+                    workspace.close(window, cx);
+                });
+                true
+            })
+    });
+}
+
 fn ask_to_quit(error: SharedString, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert

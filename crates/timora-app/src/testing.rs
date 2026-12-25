@@ -24,8 +24,9 @@ use gpui_kit::{
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
     Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject,
-    Driver, DriverError, DriverRuntime, ErrorKind, Folder, FolderParent, QueryLanguage,
-    QueryOutput, Reach, RowCount, ServerMessage, Table, TableRowCount, Value,
+    Driver, DriverError, DriverRuntime, EditableRows, ErrorKind, Filter, Folder, FolderParent,
+    QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest, Saved, ServerMessage,
+    Table, TableDesign, TableRowCount, Value,
 };
 use timora_drivers::{MongoDb, SqlServer};
 use tokio_util::sync::CancellationToken;
@@ -181,6 +182,12 @@ pub struct FakeState {
     pub objects: HashMap<String, Vec<(&'static str, &'static str)>>,
     /// Requests that wait until they are taken out of here or cancelled.
     pub held: HashSet<String>,
+    /// What `rows` and `design` answer.
+    pub rows: Option<EditableRows>,
+    pub design: Option<TableDesign>,
+    /// Every attempt to save, and how the next ends. It ends well without one.
+    pub saves: Vec<RowChanges>,
+    pub save_ends: Option<Saved>,
     pub failing: HashMap<String, String>,
     /// Like Azure SQL Database: a connection sees only its own database, and
     /// only `master` lists them all. Connecting is then the request
@@ -434,6 +441,52 @@ impl Connection for FakeConnection {
             detail: (*detail).into(),
         };
         Ok(objects.map(object).collect())
+    }
+
+    async fn describe_table(
+        &mut self,
+        database: &str,
+        table: &Table,
+        cancel: &CancellationToken,
+    ) -> Result<TableDesign, DriverError> {
+        let name = format!("design {database} {}", table.label(None));
+        self.ask(name, cancel).await?;
+        Ok(self.state.lock().unwrap().design.clone().unwrap())
+    }
+
+    async fn read_rows(
+        &mut self,
+        request: &RowsRequest,
+        cancel: &CancellationToken,
+    ) -> Result<EditableRows, DriverError> {
+        let filter = request.filter.as_ref().map(|filter| {
+            let Filter {
+                column,
+                comparison,
+                value,
+            } = filter;
+            format!(" {column} {comparison:?} {value}")
+        });
+        let (table, limit) = (request.table.label(None), request.limit);
+        let filter = filter.unwrap_or_default();
+        self.ask(format!("rows {table} {limit}{filter}"), cancel)
+            .await?;
+        Ok(self.state.lock().unwrap().rows.clone().unwrap())
+    }
+
+    async fn save_rows(&mut self, changes: &RowChanges, cancel: &CancellationToken) -> Saved {
+        if let Err(error) = self.ask("save".into(), cancel).await {
+            return Saved {
+                count: 0,
+                error: Some(error),
+            };
+        }
+        let mut state = self.state.lock().unwrap();
+        state.saves.push(changes.clone());
+        state.save_ends.take().unwrap_or(Saved {
+            count: changes.changes.len(),
+            error: None,
+        })
     }
 
     async fn estimate_row_counts(

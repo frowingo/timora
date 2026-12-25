@@ -47,7 +47,7 @@ pub fn object(folder: Folder) -> Icon {
             icon(include_bytes!("../icons/column.svg"))
         }
         Folder::Keys | Folder::AsymmetricKeys | Folder::SymmetricKeys | Folder::Certificates => {
-            icon(include_bytes!("../icons/key.svg"))
+            key()
         }
         Folder::Indexes | Folder::Statistics => icon(include_bytes!("../icons/index.svg")),
         Folder::Triggers | Folder::DatabaseTriggers => icon(include_bytes!("../icons/trigger.svg")),
@@ -60,6 +60,10 @@ pub fn object(folder: Folder) -> Icon {
         }
         _ => icon(include_bytes!("../icons/object.svg")),
     }
+}
+
+pub fn key() -> Icon {
+    icon(include_bytes!("../icons/key.svg"))
 }
 
 /// The icon of a table or a collection.
