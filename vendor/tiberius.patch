@@ -118,6 +118,29 @@
          }
      }
  }
+--- a/src/tds/codec/token/token_done.rs
++++ b/src/tds/codec/token/token_done.rs
+@@ -3,6 +3,7 @@
+ use bytes::BufMut;
+ use enumflags2::{bitflags, BitFlags};
+ use std::fmt;
++use tracing::{event, Level};
+ 
+ #[derive(Debug, Default)]
+ pub struct TokenDone {
+@@ -53,6 +54,12 @@
+             }
+         };
+ 
++        // The stream only returns the number, which is also zero when the server
++        // sent none, and not which statement it belongs to.
++        if status.contains(DoneStatus::Count) && !status.contains(DoneStatus::Error) {
++            event!(Level::DEBUG, command = cur_cmd, rows = done_rows);
++        }
++
+         Ok(TokenDone {
+             status,
+             cur_cmd,
 --- a/src/tds/stream/token.rs
 +++ b/src/tds/stream/token.rs
 @@ -213,29 +213,28 @@

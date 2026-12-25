@@ -8,6 +8,10 @@ The patch makes `cancel_query` read up to the server's confirmation, also when
 the response was left in the middle of a row. A cancelled query then keeps its
 connection, with its temporary tables, `SET` options and open transaction.
 
+It also reports, as a `tracing` event, how many rows a statement affected and
+which kind of statement it was. `tiberius` leaves the number out of the streams
+we read, and never returns the kind. See [0003](0003-sql-server-messages.md).
+
 The driver still asks the server a question after each cancel, and closes the
 connection if the answer is wrong or takes longer than five seconds.
 
@@ -25,5 +29,5 @@ email, and one click turns them on again.
 **Changing it.** Never edit `vendor/tiberius` by hand. Change the patch, then run
 `scripts/vendor-tiberius.sh 0.13.0`.
 
-**Revisit if** a release has the fix. Then delete the copy, the patch, both
+**Revisit if** a release has the fix and returns the affected rows. Then delete the copy, the patch, both
 scripts and the workflow. Offering the patch to the project would speed that up.

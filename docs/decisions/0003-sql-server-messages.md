@@ -13,11 +13,19 @@ and this needs no copy of the library.
 **Cost.** The informational event is recognised by its line in the source of
 `tiberius`, so every upgrade must check it. The test
 `messages_arrive_in_order_and_errors_have_a_line` fails when it has moved. Only
-the text is available, not the number, severity or line of a message. The number
-of affected rows (`5 rows affected`) is not available for queries at all.
+the text is available, and the number of an error, not the severity or line of a
+message.
 
 The name of the current database is read in the same way, from the event of a
 second line. `the_current_database_is_known_and_can_be_changed` guards it.
 
-**Revisit if** `tiberius` returns messages itself. Since
-[0005](0005-patched-tiberius.md) we could also add this to our patch.
+The number of changed rows has no event of its own in `tiberius`. Our
+[patch](0005-patched-tiberius.md) adds one, found by its module and not its line.
+`statements_say_how_many_rows_they_changed` guards it.
+
+`tracing` can switch an event off for the whole program when the first thread to
+report it has no listener. The driver keeps two idle listeners to prevent that;
+see `keep_listening`.
+
+**Revisit if** `tiberius` returns messages itself. We could also add the rest to
+our patch.

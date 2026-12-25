@@ -1,5 +1,7 @@
 //! Open queries, in tabs.
 
+mod export;
+mod export_all;
 mod output;
 mod result;
 mod tab;
@@ -23,7 +25,17 @@ use crate::connections::{ConnectionId, Connections};
 
 use tab::QueryTab;
 
-actions!(query, [NewQuery, CloseQuery, RunQuery, CancelQuery]);
+actions!(
+    query,
+    [
+        NewQuery,
+        CloseQuery,
+        RunQuery,
+        CancelQuery,
+        CopyResult,
+        CopyWithNames
+    ]
+);
 
 /// Open queries: a tab bar and the active one.
 ///

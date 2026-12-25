@@ -13,6 +13,12 @@ pub trait Driver: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
+    /// Whether running this query a second time is certain to change nothing. If
+    /// in doubt the answer is no, and the interface asks the user.
+    fn only_reads(&self, _query: &str) -> bool {
+        false
+    }
+
     /// Opens a connection. Dropping the future abandons the attempt.
     async fn connect(
         &self,
@@ -115,6 +121,10 @@ pub struct QueryRequest {
     pub text: String,
     /// The most rows or documents to deliver, over all results of the query.
     pub row_limit: usize,
+    /// Deliver only this result, counted from 0.
+    pub only_result: Option<usize>,
+    /// Run on this database, and go back to the current one afterwards.
+    pub database: Option<String>,
 }
 
 impl QueryRequest {
@@ -122,6 +132,18 @@ impl QueryRequest {
         Self {
             text: text.into(),
             row_limit: DEFAULT_ROW_LIMIT,
+            only_result: None,
+            database: None,
+        }
+    }
+
+    /// Every row of one result of the query.
+    pub fn complete(text: impl Into<String>, result: usize, database: Option<String>) -> Self {
+        Self {
+            text: text.into(),
+            row_limit: usize::MAX,
+            only_result: Some(result),
+            database,
         }
     }
 }

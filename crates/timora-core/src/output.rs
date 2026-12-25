@@ -2,7 +2,7 @@ use std::{mem, time::Duration};
 
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Column, Document, DriverError, Row, bridge::EventSink};
+use crate::{Column, Document, DriverError, QueryRequest, Row, bridge::EventSink};
 
 /// The most messages delivered for one query. A loop that prints must not fill
 /// the memory of the app.
@@ -41,12 +41,39 @@ pub enum QueryEvent {
 pub struct ServerMessage {
     pub kind: MessageKind,
     pub text: String,
+    /// The server's own number of an error, if the driver knows it.
+    pub code: Option<u32>,
+    /// The line of the query, starting at 1, if the driver knows it.
+    pub line: Option<u32>,
+}
+
+impl ServerMessage {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            kind: MessageKind::Info,
+            text: text.into(),
+            code: None,
+            line: None,
+        }
+    }
+}
+
+/// For an error that did not end the query.
+impl From<DriverError> for ServerMessage {
+    fn from(error: DriverError) -> Self {
+        Self {
+            kind: MessageKind::Error,
+            text: error.message,
+            code: error.code,
+            line: error.line,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageKind {
     Info,
-    /// A further error of a query that failed. The first one is its result.
+    /// An error besides the one that is the result of the query.
     Error,
 }
 
@@ -74,6 +101,9 @@ pub struct QueryOutput {
     rows: usize,
     messages: usize,
     results: usize,
+    only_result: Option<usize>,
+    /// The current result is not wanted.
+    skipping: bool,
 }
 
 enum Batch {
@@ -82,15 +112,17 @@ enum Batch {
 }
 
 impl QueryOutput {
-    pub(crate) fn new(sink: EventSink, row_limit: usize) -> Self {
+    pub(crate) fn new(sink: EventSink, query: &QueryRequest) -> Self {
         Self {
             sink,
             batch: Batch::Rows(Vec::new()),
             batch_due: None,
-            row_limit,
+            row_limit: query.row_limit,
             rows: 0,
             messages: 0,
             results: 0,
+            only_result: query.only_result,
+            skipping: false,
         }
     }
 
@@ -187,12 +219,16 @@ impl QueryOutput {
         if self.results == RESULT_LIMIT + 1 {
             self.sink.query(QueryEvent::ResultLimitReached).await?;
         }
-        Ok(self.results <= RESULT_LIMIT)
+        self.skipping = self.results > RESULT_LIMIT
+            || self
+                .only_result
+                .is_some_and(|wanted| wanted + 1 != self.results);
+        Ok(!self.skipping)
     }
 
     /// Counts a row and reports the limit when the first one is over it.
     async fn admit(&mut self) -> Result<bool, Interrupted> {
-        if self.row_limit_reached() || self.results > RESULT_LIMIT {
+        if self.row_limit_reached() || self.skipping {
             return Ok(false);
         }
         self.rows += 1;

@@ -28,10 +28,10 @@ simple queries without the app ever freezing.
 - [x] Run a query, show results in a virtualised table, show messages
 - [x] Cancel a running query from the interface. If the session ends, reconnect
   and say that it was reset
-- [ ] Split a script at `GO`. The server does not know it and reports an error
-- [ ] Say how many rows an `INSERT`, `UPDATE` or `DELETE` changed. The driver
-  does not report it yet
-- [ ] Copy cells and rows from a result
+- [x] Split a script at `GO`
+- [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
+- [x] Copy cells and rows from a result
+- [x] Export all rows of a result to Excel or CSV, also past the row limit
 - [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
   statement loses its colours
 - [ ] Ask before closing a tab that has text in it (it is lost today)
@@ -54,5 +54,5 @@ simple queries without the app ever freezing.
 
 ## Later
 
-Editing rows, autocomplete, export, query history, Redis, Entra ID sign-in,
+Editing rows, autocomplete, query history, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

@@ -148,6 +148,11 @@ impl Connections {
     }
 
     /// Reads the password and starts connecting. Dropping the task stops both.
+    /// Whether running this query a second time is certain to change nothing.
+    pub fn only_reads(&self, query: &str) -> bool {
+        self.driver.only_reads(query)
+    }
+
     pub fn open(
         &self,
         connection: &SavedConnection,

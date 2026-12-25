@@ -20,12 +20,14 @@ use gpui_kit::{
     px, relative,
 };
 use timora_core::{
-    Answer, DriverError, ErrorKind, Event, EventKind, QueryRequest, RequestHandle, Session,
+    Answer, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest, RequestHandle,
+    ServerMessage, Session,
 };
 
 use super::{
     CancelQuery, RunQuery,
-    output::{Output, Phase},
+    export_all::{FullExport, Sent},
+    output::{ExportAll, Output, Phase},
 };
 use crate::connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection};
 
@@ -33,17 +35,21 @@ pub struct QueryTab {
     /// Never reused, so it identifies the tab after others are closed.
     number: usize,
     editor: Entity<EditorState>,
-    output: Entity<Output>,
-    connections: Entity<Connections>,
+    pub(super) output: Entity<Output>,
+    pub(super) connections: Entity<Connections>,
     target: Option<Target>,
     /// The databases of the server, once they are known.
     databases: Vec<SharedString>,
     /// Open from the first run, or from choosing a connection, until the tab
     /// closes. Temporary tables and transactions live as long.
-    link: Option<Link>,
+    pub(super) link: Option<Link>,
     run: Option<Run>,
+    /// What the shown results came from, while its session is open.
+    sent: Option<Sent>,
+    /// Uses the session, so nothing else can run.
+    pub(super) export: Option<FullExport>,
     notice: Option<Notice>,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 /// Where the query runs.
@@ -57,9 +63,9 @@ struct Target {
 
 /// The session of a tab, or the attempt to open one. Dropping it closes the
 /// connection and drops every late answer.
-struct Link {
+pub(super) struct Link {
     /// `None` while the password is being read.
-    session: Option<Session>,
+    pub(super) session: Option<Session>,
     connecting: Option<RequestHandle>,
     connected: bool,
     listing: Option<RequestHandle>,
@@ -106,6 +112,12 @@ impl QueryTab {
             .map(|tab| tab.read(cx))
             .map(|tab| (tab.target.clone(), tab.databases.clone()))
             .unwrap_or_default();
+        let output = cx.new(|_| Output::new());
+        let export_all = cx.subscribe_in(&output, window, |this, _, event, window, cx| {
+            let ExportAll(what) = event;
+            this.export_all(what.clone(), window, cx);
+        });
+        let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
         Self {
             number,
             editor: cx.new(|cx| {
@@ -113,13 +125,15 @@ impl QueryTab {
                     .language("sql")
                     .line_number(true)
             }),
-            output: cx.new(|_| Output::new()),
+            output,
             target,
             databases,
             link: None,
             run: None,
+            sent: None,
+            export: None,
             notice: None,
-            _changes: cx.observe(&connections, |this, _, cx| this.follow_connections(cx)),
+            _changes: [export_all, follow],
             connections,
         }
     }
@@ -133,7 +147,13 @@ impl QueryTab {
     }
 
     pub fn is_running(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.export.is_some()
+    }
+
+    /// What the shown results came from, if its session is still open.
+    pub(super) fn sent(&self) -> Option<Sent> {
+        let connected = self.link.as_ref().is_some_and(|link| link.connected);
+        self.sent.clone().filter(|_| connected)
     }
 
     /// The connection it has an open session on.
@@ -157,7 +177,7 @@ impl QueryTab {
     /// Runs the selected text, or all of it if nothing is selected.
     pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let switching = |link: &Link| link.switching.is_some();
-        if self.run.is_some() || self.link.as_ref().is_some_and(switching) {
+        if self.is_running() || self.link.as_ref().is_some_and(switching) {
             return;
         }
         let (text, lines_above) = self.text_to_run(cx);
@@ -184,6 +204,7 @@ impl QueryTab {
             };
             output.start(phase, cx);
         });
+        self.sent = connected.then(|| self.sending(text.clone()));
         self.run = Some(Run {
             text,
             lines_above,
@@ -198,8 +219,20 @@ impl QueryTab {
         cx.notify();
     }
 
+    fn sending(&self, text: String) -> Sent {
+        let database = self
+            .target
+            .as_ref()
+            .and_then(|target| target.database.as_ref());
+        Sent {
+            text,
+            database: database.map(ToString::to_string),
+        }
+    }
+
     /// Asks the server to stop. The run ends when it confirms.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_export(cx);
         let Some(run) = &mut self.run else {
             return;
         };
@@ -265,12 +298,13 @@ impl QueryTab {
         if self.run.is_some() {
             self.finish(Err(DriverError::new(ErrorKind::Cancelled, text)), cx);
         }
+        self.end_export(Err(text.into()), cx);
         cx.notify();
     }
 
     fn choose_connection(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
         let same = |target: &Target| target.connection == id;
-        if self.run.is_some() || self.link.is_some() && self.target.as_ref().is_some_and(same) {
+        if self.is_running() || self.link.is_some() && self.target.as_ref().is_some_and(same) {
             return;
         }
         let Some(saved) = self.saved(id, cx) else {
@@ -291,7 +325,8 @@ impl QueryTab {
         let Some(target) = &mut self.target else {
             return;
         };
-        if self.run.is_some() || target.database.as_ref() == Some(name) {
+        let running = self.run.is_some() || self.export.is_some();
+        if running || target.database.as_ref() == Some(name) {
             return;
         }
         self.notice = None;
@@ -314,6 +349,7 @@ impl QueryTab {
         let Some(mut saved) = self.saved(target.connection, cx) else {
             return;
         };
+        self.sent = None;
         saved.database = target.database.as_ref().map(ToString::to_string);
         let opening = self
             .connections
@@ -336,10 +372,22 @@ impl QueryTab {
                 }
             };
             while let Some(event) = events.recv().await {
-                let received =
-                    this.update_in(cx, |this, window, cx| this.receive(event, window, cx));
-                if received.is_err() {
-                    return;
+                let received = this.update_in(cx, |this, window, cx| {
+                    match this.receive_export(event, cx) {
+                        Ok(delivery) => delivery,
+                        Err(event) => {
+                            this.receive(event, window, cx);
+                            None
+                        }
+                    }
+                });
+                match received {
+                    // Waits for the disk. Fails when the export has ended.
+                    Ok(Some((to_file, what))) => {
+                        let _ = to_file.send(what).await;
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
                 }
             }
             let _ = this.update_in(cx, |this, window, cx| this.replace_session(window, cx));
@@ -385,6 +433,7 @@ impl QueryTab {
             EventKind::Query(query) => {
                 let run = self.run.as_mut().and_then(|run| run.request.as_mut());
                 if run.is_some_and(answers) {
+                    let query = self.in_editor(query);
                     self.output
                         .update(cx, |output, cx| output.receive(query, window, cx));
                 }
@@ -406,7 +455,8 @@ impl QueryTab {
                              transactions are gone.",
                         ));
                     }
-                    if self.run.is_some() {
+                    if let Some(run) = &self.run {
+                        self.sent = Some(self.sending(run.text.clone()));
                         self.output
                             .update(cx, |output, cx| output.set_phase(Phase::Running, cx));
                     }
@@ -436,7 +486,7 @@ impl QueryTab {
         {
             let lines_above = run.lines_above;
             let result = result.map(|_| ()).map_err(|error| DriverError {
-                // The server counts from the start of what it was sent.
+                // The driver counts from the start of what it was sent.
                 line: error.line.map(|line| line + lines_above),
                 ..error
             });
@@ -446,12 +496,25 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn list_databases(&mut self) {
+    /// Counts the lines of a message as the editor does.
+    fn in_editor(&self, event: QueryEvent) -> QueryEvent {
+        let lines_above = self.run.as_ref().map_or(0, |run| run.lines_above);
+        match event {
+            QueryEvent::Message(message) => QueryEvent::Message(ServerMessage {
+                line: message.line.map(|line| line + lines_above),
+                ..message
+            }),
+            other => other,
+        }
+    }
+
+    pub(super) fn list_databases(&mut self) {
         if let Some(link) = &mut self.link
             && let Some(session) = &link.session
             && link.connected
             && link.listing.is_none()
             && self.run.is_none()
+            && self.export.is_none()
             && self.databases.is_empty()
         {
             link.listing = Some(session.list_databases());
@@ -494,6 +557,7 @@ impl QueryTab {
         if self.run.is_some() {
             self.finish(Err(DriverError::connection_lost()), cx);
         }
+        self.fail_export(DriverError::connection_lost(), cx);
         // A server that ends every session must not be asked for ever.
         if link.replaces && !link.used {
             self.notice = Some(Notice::Problem(Problem::from(
@@ -510,7 +574,8 @@ impl QueryTab {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cancelling = self.run.as_ref().is_some_and(|run| run.cancelling);
+        let cancelling = self.run.as_ref().is_some_and(|run| run.cancelling)
+            || self.export.as_ref().is_some_and(|export| export.cancelling);
         let switching = self
             .link
             .as_ref()
@@ -541,7 +606,7 @@ impl QueryTab {
                         true => "Cancelling",
                         false => "Cancel",
                     })
-                    .tooltip_with_action("Cancel the running query", &CancelQuery, None)
+                    .tooltip_with_action("Cancel the running query or export", &CancelQuery, None)
                     .disabled(!self.is_running() || cancelling)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )

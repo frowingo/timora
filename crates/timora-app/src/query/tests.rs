@@ -4,7 +4,7 @@ use gpui_kit::{
     App, Entity, Role, TestAppContext, WindowHandle,
     base::Root,
     px, size,
-    test::{TestQueryExt as _, TestWindowExt as _},
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use secrecy::ExposeSecret as _;
 use timora_drivers::SqlServer;
@@ -200,7 +200,7 @@ fn labels(ui: &Ui, role: Role, cx: &mut TestAppContext) -> Vec<String> {
 }
 
 fn cells(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
-    labels(ui, Role::Cell, cx)
+    labels(ui, Role::GridCell, cx)
 }
 
 fn messages(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
@@ -465,6 +465,343 @@ fn a_failed_connection_ends_the_run(cx: &mut TestAppContext) {
     assert_eq!(messages(&ui, cx), ["Error: No route to host."]);
 }
 
+fn cell_center(ui: &Ui, label: &str, cx: &mut TestAppContext) -> gpui_kit::Point<gpui_kit::Pixels> {
+    ui.with(cx, |window, _| {
+        let cells = window.find_all_by_role(Role::GridCell);
+        let cell = cells.iter().find(|cell| cell.label() == Some(label));
+        cell.expect(label).bounds().center()
+    })
+}
+
+fn right_click(ui: &Ui, cell: &str, cx: &mut TestAppContext) {
+    let center = cell_center(ui, cell, cx);
+    ui.with(cx, |window, cx| {
+        window.pointer_down(center, gpui_kit::MouseButton::Right, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Right, cx);
+    });
+}
+
+fn choose_item(ui: &Ui, item: &str, cx: &mut TestAppContext) {
+    ui.with(cx, |window, cx| {
+        let items = window.find_all_by_role(Role::MenuItem);
+        let found = items.iter().find(|found| found.label() == Some(item));
+        let center = found.expect(item).bounds().center();
+        click_at(center, window, cx);
+    });
+}
+
+/// Waits for the clipboard, which is filled in the background.
+fn assert_copied(ui: &Ui, expected: &str, cx: &mut TestAppContext) {
+    let started = std::time::Instant::now();
+    loop {
+        ui.with(cx, |_, _| {});
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        if copied.as_deref() == Some(expected) {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("old".into()));
+            return;
+        }
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "{copied:?} instead of {expected:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn cells_and_rows_can_be_copied(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    let long = "x".repeat(1_000);
+    let script = format!("columns id,name\nrow 1,{long}\nrow 2,NULL\nrow 3,c");
+    run(&ui, "print x", cx);
+    ui.with(cx, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(script));
+        let editor = window.find_all_by_role(Role::MultilineTextInput);
+        let center = editor.first().expect("an editor").bounds().center();
+        click_at(center, window, cx);
+        window.press("secondary-a", cx);
+        window.press("secondary-v", cx);
+    });
+    ui.click("run-query", cx);
+    wait_for_status(&ui, "Completed · 3 rows · ", cx);
+
+    // Everything, although the cell shows only the start.
+    let shown = format!("{}…", "x".repeat(300));
+    let center = cell_center(&ui, &shown, cx);
+    ui.with(cx, |window, cx| click_at(center, window, cx));
+    ui.with(cx, |window, cx| window.press("secondary-c", cx));
+    assert_copied(&ui, &long, cx);
+
+    right_click(&ui, "3", cx);
+    choose_item(&ui, "Copy", cx);
+    assert_copied(&ui, "3", cx);
+    // The table has the focus again.
+    ui.with(cx, |window, cx| window.press("secondary-shift-c", cx));
+    assert_copied(&ui, "id\n3", cx);
+
+    // The strip at the start of a row selects all of it.
+    ui.with(cx, |window, cx| {
+        let row = window.find_all_by_role(Role::Row);
+        let row = row.get(1).expect("a second row").bounds();
+        let strip = gpui_kit::point(row.left() + px(5.), row.center().y);
+        click_at(strip, window, cx);
+    });
+    ui.with(cx, |window, cx| window.press("shift-down", cx));
+    ui.with(cx, |window, cx| window.press("secondary-c", cx));
+    assert_copied(&ui, "2\t\n3\tc", cx);
+    // A right click inside of the selection keeps it.
+    right_click(&ui, "c", cx);
+    choose_item(&ui, "Copy with Column Names", cx);
+    assert_copied(&ui, "id\tname\n2\t\n3\tc", cx);
+}
+
+/// Answers the save dialog once it is there.
+fn choose_path(ui: &Ui, path: Option<std::path::PathBuf>, cx: &mut TestAppContext) {
+    let started = std::time::Instant::now();
+    while !cx.did_prompt_for_new_path() {
+        assert!(started.elapsed().as_secs() < 20, "no save dialog");
+        ui.with(cx, |_, _| {});
+    }
+    cx.simulate_new_path_selection(|_| path);
+}
+
+#[gpui_kit::test]
+fn a_result_can_be_exported(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    run(&ui, "columns a\nrow 1\ncolumns ad,b\nrow ş,NULL", cx);
+    wait_for_status(&ui, "Completed · 2 rows in 2 results · ", cx);
+    show(&ui, "Result 2", cx);
+
+    let path = setup.folder.path().join("a.csv");
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1 row to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    let bytes = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(bytes, "\u{feff}ad,b\r\nş,\r\n");
+
+    // It says why it failed, and a new query does not hide that.
+    let missing = setup.folder.path().join("missing").join("a.xlsx");
+    ui.pick("export-result", "Excel…", cx);
+    choose_path(&ui, Some(missing.clone()), cx);
+    let start = format!("Couldn’t write {}: ", missing.display());
+    ui.wait_until("the failure", cx, |window| {
+        let notice = window.try_find("export-notice");
+        notice.is_some_and(|notice| notice.label().unwrap_or_default().starts_with(&start))
+    });
+    run(&ui, "columns a", cx);
+    wait_for_status(&ui, "Completed · 0 rows · ", cx);
+    assert!(ui.has("export-notice", cx));
+
+    // Closing the dialog does nothing.
+    ui.pick("export-result", "Excel…", cx);
+    choose_path(&ui, None, cx);
+    ui.with(cx, |_, _| {});
+    assert!(!ui.has("export-notice", cx));
+}
+
+#[gpui_kit::test]
+fn exporting_part_of_a_result_asks_first(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    run(&ui, "columns a\nrow 1\nbroken", cx);
+    wait_for_status(&ui, "Failed · 1 row · ", cx);
+    show(&ui, "Results", cx);
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Cancel", cx);
+    assert!(!cx.did_prompt_for_new_path());
+
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Export", cx);
+    choose_path(&ui, None, cx);
+}
+
+/// The first column of a file, without its name.
+fn exported(path: &std::path::Path) -> Vec<i64> {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines()
+        .skip(1)
+        .map(|row| row.parse().unwrap())
+        .collect()
+}
+
+fn asked(setup: &Setup, query: &str) -> usize {
+    let asked = &setup.driver.state().asked;
+    asked
+        .iter()
+        .filter(|name| *name == &format!("query {query}"))
+        .count()
+}
+
+#[gpui_kit::test]
+fn an_export_has_the_rows_past_the_limit(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    let query = "columns other\nrow 7\ncolumns a\nrows 5000\nuse tempdb";
+    run(&ui, query, cx);
+    wait_for_status(&ui, "Completed · 1,000 rows in 2 results · ", cx);
+    // The query is not taken from the editor.
+    write(&ui, "print other", cx);
+    show(&ui, "Result 2", cx);
+
+    let path = setup.folder.path().join("a.csv");
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 5,000 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    assert!(exported(&path).into_iter().eq(0..5_000));
+    assert_eq!(asked(&setup, query), 2);
+    // It ran where it ran first. The query itself goes back to the other.
+    let uses = setup.driver.state().asked.clone();
+    let uses: Vec<_> = uses
+        .iter()
+        .filter(|name| name.starts_with("use "))
+        .collect();
+    assert_eq!(uses, ["use master"]);
+    // The table still has what it had.
+    wait_for_status(&ui, "Completed · 1,000 rows in 2 results · ", cx);
+
+    // A result that is loaded completely needs no server.
+    show(&ui, "Result 1", cx);
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1 row to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    assert_eq!(asked(&setup, query), 2);
+}
+
+#[gpui_kit::test]
+fn a_query_that_may_change_data_runs_again_only_if_told_to(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    run(&ui, "change\ncolumns a\nrows 1500", cx);
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    let changes = || setup.driver.state().changes;
+    let path = setup.folder.path().join("a.csv");
+
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Cancel", cx);
+    assert!(!cx.did_prompt_for_new_path());
+
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Export 1,000 rows", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1,000 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    assert_eq!(changes(), 1);
+
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Run Again", cx);
+    assert_eq!(changes(), 1);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1,500 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    assert_eq!(changes(), 2);
+    assert_eq!(exported(&path).len(), 1_500);
+}
+
+#[gpui_kit::test]
+fn an_export_can_be_cancelled(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    let query = "columns a\nrows 1500\nwait";
+    run(&ui, query, cx);
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    let path = setup.folder.path().join("a.csv");
+    std::fs::write(&path, "old").unwrap();
+    let files = || std::fs::read_dir(setup.folder.path()).unwrap().count();
+    let before = files();
+
+    setup.driver.state().held.insert("wait".into());
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    wait_for_label(
+        &ui,
+        "export-progress",
+        "Exporting all rows · 1,500 so far",
+        cx,
+    );
+    // Nothing else can use the session.
+    run(&ui, "print other", cx);
+    assert_eq!(asked(&setup, "print other"), 0);
+
+    ui.click("cancel-query", cx);
+    ui.wait_until("the end of the export", cx, |window| {
+        window.try_find("export-progress").is_none()
+    });
+    // The server was told, and nothing is left on the disk.
+    assert_eq!(setup.driver.state().cancelled, ["wait"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(files(), before);
+    assert!(!ui.has("export-notice", cx));
+
+    // The session goes on.
+    run(&ui, "print other", cx);
+    wait_for_status(&ui, "Completed · ", cx);
+}
+
+#[gpui_kit::test]
+fn an_export_that_fails_says_why(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    let path = setup.folder.path().join("a.csv");
+    let export = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.pick("export-result", "CSV…", cx);
+    };
+
+    // The query has other columns now.
+    run(&ui, "changes\nrows 1500", cx);
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    setup.driver.state().changes += 1;
+    export(&ui, cx);
+    ui.answer("Run Again", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = "The query returned other columns when it ran again.";
+    wait_for_label(&ui, "export-notice", label, cx);
+
+    // The server reports an error.
+    let query = "columns a\nrows 1500\nwait";
+    run(&ui, query, cx);
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    setup
+        .driver
+        .state()
+        .failing
+        .insert("wait".into(), "Too bad.".into());
+    export(&ui, cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    wait_for_label(&ui, "export-notice", "Error: Too bad.", cx);
+    assert!(!path.exists());
+
+    // The session is lost, so its temporary tables are gone.
+    setup.driver.state().failing.clear();
+    setup.driver.state().held.insert("wait".into());
+    export(&ui, cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    wait_for_label(
+        &ui,
+        "export-progress",
+        "Exporting all rows · 1,500 so far",
+        cx,
+    );
+    setup.driver.state().cut = true;
+    wait_for_label(&ui, "export-notice", "The connection is closed.", cx);
+    wait_for_label(&ui, "query-notice", "Session reset", cx);
+    let times = asked(&setup, query);
+    export(&ui, cx);
+    ui.answer("Export", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1,000 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    assert_eq!(asked(&setup, query), times);
+}
+
+#[gpui_kit::test]
+fn messages_count_lines_as_the_editor_does(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    write(&ui, "print first\nerror second", cx);
+    ui.with(cx, |window, cx| window.press("shift-home", cx));
+    ui.click("run-query", cx);
+    wait_for_status(&ui, "Completed · ", cx);
+    show(&ui, "Messages", cx);
+    assert_eq!(messages(&ui, cx), ["Error, line 2: second"]);
+}
+
 /// The whole way to a real server.
 #[gpui_kit::test]
 fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
@@ -512,6 +849,80 @@ fn runs_and_cancels_queries_on_sql_server(cx: &mut TestAppContext) {
         shown.last().map(String::as_str),
         Some("Error 208, line 2: Invalid object name 'missing'.")
     );
+
+    let script = "INSERT #kept VALUES (8), (9)\nGO\nSELECT * FROM missing\nGO\nPRINT 'end'";
+    run(&ui, script, cx);
+    wait_for_status(&ui, "Failed · ", cx);
+    assert_eq!(
+        messages(&ui, cx),
+        [
+            "2 rows inserted",
+            "Error 208, line 3: Invalid object name 'missing'.",
+            "end",
+            "Error: 1 of 3 batches failed."
+        ]
+    );
+
+    // Every row goes to the file, with the temporary table of the session.
+    let numbers = "SELECT kept.id + value * 10 AS id, N'Şule' AS ad FROM #kept AS kept
+        CROSS JOIN GENERATE_SERIES(1, 20000) WHERE id = 7 ORDER BY id";
+    run(&ui, numbers, cx);
+    wait_for_status(&ui, "Completed · 1,000 rows · ", cx);
+    let expected = (1..=20_000).map(|number| number * 10 + 7);
+    let path = setup.folder.path().join("a.csv");
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 20,000 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rows = expected.clone().map(|id| format!("{id},Şule"));
+    assert!(text.lines().skip(1).eq(rows));
+
+    let path = setup.folder.path().join("a.xlsx");
+    ui.pick("export-result", "Excel…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 20,000 rows to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    let mut book: calamine::Xlsx<_> = calamine::open_workbook(&path).unwrap();
+    let sheet = calamine::Reader::worksheet_range(&mut book, "Sheet1").unwrap();
+    let ids = sheet.rows().skip(1).map(|row| row[0].to_string());
+    assert!(ids.eq(expected.map(|id| id.to_string())));
+
+    // A change is not repeated without asking, and a cancelled export stops on
+    // the server.
+    let slow = "INSERT #kept VALUES (1); SELECT value FROM GENERATE_SERIES(1, 5000);
+        WAITFOR DELAY '00:01:00'";
+    run(&ui, slow, cx);
+    ui.wait_until("the row limit", cx, |window| {
+        let status = window.try_find("query-status");
+        let label = status.and_then(|status| status.label().map(str::to_owned));
+        label.is_some_and(|label| label.contains("still running"))
+    });
+    ui.click("cancel-query", cx);
+    wait_for_status(&ui, "Cancelled · ", cx);
+    let path = setup.folder.path().join("b.csv");
+    ui.pick("export-result", "CSV…", cx);
+    ui.answer("Run Again", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    // The server keeps the last few back while it waits.
+    ui.wait_until("rows", cx, |window| {
+        let progress = window.try_find("export-progress");
+        let label = progress.and_then(|progress| progress.label().map(str::to_owned));
+        label.is_some_and(|label| label.contains("· 4,"))
+    });
+    ui.click("cancel-query", cx);
+    ui.wait_until("the end of the export", cx, |window| {
+        window.try_find("export-progress").is_none()
+    });
+    assert!(!path.exists());
+    run(
+        &ui,
+        "SELECT @@TRANCOUNT, COUNT(*) FROM #kept WHERE id = 1",
+        cx,
+    );
+    wait_for_status(&ui, "Completed · 1 row · ", cx);
+    // The session is kept, and the change was made twice, as agreed.
+    assert_eq!(cells(&ui, cx), ["1", "2"]);
 }
 
 #[gpui_kit::test]

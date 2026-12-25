@@ -3,6 +3,7 @@ use asynchronous_codec::BytesMut;
 use bytes::BufMut;
 use enumflags2::{bitflags, BitFlags};
 use std::fmt;
+use tracing::{event, Level};
 
 #[derive(Debug, Default)]
 pub struct TokenDone {
@@ -52,6 +53,12 @@ impl TokenDone {
                 ))
             }
         };
+
+        // The stream only returns the number, which is also zero when the server
+        // sent none, and not which statement it belongs to.
+        if status.contains(DoneStatus::Count) && !status.contains(DoneStatus::Error) {
+            event!(Level::DEBUG, command = cur_cmd, rows = done_rows);
+        }
 
         Ok(TokenDone {
             status,
