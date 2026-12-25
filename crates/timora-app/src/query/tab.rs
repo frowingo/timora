@@ -10,7 +10,7 @@ use gpui_kit::{
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, EditorState},
+        input::{Editor, EditorState, InputEvent, Paste},
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         v_flex,
@@ -26,8 +26,10 @@ use timora_core::{
 
 use super::{
     CancelQuery, RunQuery,
+    document::Document,
     export_all::{FullExport, Sent},
     highlight,
+    kind::Kind,
     output::{ExportAll, Output, Phase},
 };
 use crate::connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection};
@@ -35,10 +37,11 @@ use crate::connections::{AddConnection, ConnectionId, Connections, Problem, Save
 pub struct QueryTab {
     /// Never reused, so it identifies the tab after others are closed.
     number: usize,
-    editor: Entity<EditorState>,
+    pub(super) editor: Entity<EditorState>,
+    pub(super) document: Document,
     pub(super) output: Entity<Output>,
     pub(super) connections: Entity<Connections>,
-    target: Option<Target>,
+    pub(super) target: Option<Target>,
     /// The databases of the server, once they are known.
     databases: Vec<SharedString>,
     /// Open from the first run, or from choosing a connection, until the tab
@@ -49,18 +52,18 @@ pub struct QueryTab {
     sent: Option<Sent>,
     /// Uses the session, so nothing else can run.
     pub(super) export: Option<FullExport>,
-    notice: Option<Notice>,
-    _changes: [Subscription; 2],
+    pub(super) notice: Option<Notice>,
+    _changes: [Subscription; 3],
 }
 
 /// Where the query runs.
 #[derive(Clone)]
-struct Target {
+pub(super) struct Target {
     /// The details that the open session uses, or that the next one will use.
     /// They differ from the saved ones if those changed under an open session.
-    connection: SavedConnection,
+    pub connection: SavedConnection,
     /// `None` until the server has said which one it uses.
-    database: Option<SharedString>,
+    pub database: Option<SharedString>,
 }
 
 /// The session of a tab, or the attempt to open one. Dropping it closes the
@@ -93,8 +96,8 @@ const SESSION_GONE: &str =
     "The last session was lost. Its temporary tables and open transactions are gone.";
 
 /// Something about the session or the choice, not about the result of a run.
-enum Notice {
-    Hint(&'static str),
+pub(super) enum Notice {
+    Hint(SharedString),
     /// The session ended and its state is gone.
     Reset(&'static str),
     Problem(Problem),
@@ -120,18 +123,29 @@ impl QueryTab {
             this.export_all(what.clone(), window, cx);
         });
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
-        let highlighting = highlight::factory(connections.read(cx).highlighter());
+        let kind = Kind::default();
+        let highlighting = highlight::factory(kind, connections.read(cx).highlighter());
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .line_number(true)
+                // Without a grammar there is nothing to fold.
+                .folding(false);
+            editor.set_highlighter_factory(highlighting, cx);
+            editor
+        });
+        let typing = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.text_changed(window, cx);
+                }
+            },
+        );
         let mut tab = Self {
             number,
-            editor: cx.new(|cx| {
-                let mut editor = EditorState::new(window, cx)
-                    .language("sql")
-                    .line_number(true)
-                    // Without a grammar there is nothing to fold.
-                    .folding(false);
-                editor.set_highlighter_factory(highlighting, cx);
-                editor
-            }),
+            editor,
+            document: Document::new(),
             output,
             target,
             databases,
@@ -140,7 +154,7 @@ impl QueryTab {
             sent: None,
             export: None,
             notice: None,
-            _changes: [export_all, follow],
+            _changes: [export_all, follow, typing],
             connections,
         };
         // The other tab may still use details from before a change.
@@ -153,7 +167,20 @@ impl QueryTab {
     }
 
     pub fn title(&self) -> SharedString {
-        format!("Query {}", self.number).into()
+        let untitled = || format!("Query {}", self.number).into();
+        self.document.name().unwrap_or_else(untitled)
+    }
+
+    pub fn has_file(&self) -> bool {
+        self.document.path().is_some()
+    }
+
+    /// Nothing would be missed if another tab took its place.
+    pub fn is_untouched(&self, cx: &App) -> bool {
+        !self.has_file()
+            && self.editor.read(cx).text().len() == 0
+            && !self.is_running()
+            && self.output.read(cx).is_empty()
     }
 
     pub fn is_running(&self) -> bool {
@@ -195,6 +222,13 @@ impl QueryTab {
         if self.is_running() || self.link.as_ref().is_some_and(switching) {
             return;
         }
+        if self.document.kind != Kind::Sql {
+            self.notice = Some(Notice::Hint(
+                "Only SQL can run. If this is a query, change its type at the top right.".into(),
+            ));
+            cx.notify();
+            return;
+        }
         let (text, lines_above) = self.text_to_run(cx);
         let hint = match &self.target {
             None => Some("Choose a connection to run this query on."),
@@ -202,11 +236,12 @@ impl QueryTab {
             Some(_) => None,
         };
         if let Some(hint) = hint {
-            self.notice = Some(Notice::Hint(hint));
+            self.notice = Some(Notice::Hint(hint.into()));
             cx.notify();
             return;
         }
 
+        self.document.has_run();
         let connected = self.link.as_ref().is_some_and(|link| link.connected);
         // While a lost session is being replaced, the user must still see that.
         if connected || self.link.is_none() {
@@ -334,16 +369,16 @@ impl QueryTab {
     }
 
     /// Follows a change to the list. Stops using a connection that was deleted.
-    fn follow_connections(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_connections(&mut self, cx: &mut Context<Self>) {
         let Some(target) = &self.target else {
             return;
         };
-        let deleted = self
-            .connections
-            .read(cx)
+        let connections = self.connections.read(cx);
+        let deleted = connections
             .list()
             .is_some_and(|list| list.iter().all(|saved| saved.id != target.connection.id));
-        if !deleted {
+        // A list that could not be read says nothing.
+        if !deleted || connections.is_unreadable() {
             self.adopt_details(cx);
             return;
         }
@@ -351,7 +386,7 @@ impl QueryTab {
         self.link = None;
         self.target = None;
         self.databases.clear();
-        self.notice = Some(Notice::Hint(text));
+        self.notice = Some(Notice::Hint(text.into()));
         if self.run.is_some() {
             self.finish(Err(DriverError::new(ErrorKind::Cancelled, text)), cx);
         }
@@ -649,12 +684,9 @@ impl QueryTab {
             .as_ref()
             .is_some_and(|link| link.switching.is_some());
         h_flex()
-            .h_9()
-            .px_2()
             .gap_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .flex_1()
+            .min_w_0()
             .child(
                 Button::new("run-query")
                     .ghost()
@@ -755,7 +787,7 @@ impl QueryTab {
 
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (alert, label) = match self.notice.as_ref()? {
-            Notice::Hint(text) => (Alert::info("alert", *text), SharedString::from(*text)),
+            Notice::Hint(text) => (Alert::info("alert", text.clone()), text.clone()),
             Notice::Reset(text) => (
                 Alert::warning("alert", *text).title("Session reset"),
                 "Session reset".into(),
@@ -782,7 +814,7 @@ impl QueryTab {
 }
 
 /// A button that shows a choice and opens a menu to change it.
-fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
+pub(super) fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
     Button::new(id)
         .ghost()
         .small()
@@ -868,33 +900,55 @@ fn choice(
 
 impl Render for QueryTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = cx.weak_entity();
         let editor = Editor::new(&self.editor)
             .aria_label(self.title())
             .bordered(false)
             .p_0()
             .h(relative(1.))
             .font_family(cx.theme().mono_font_family.clone())
-            .text_size(cx.theme().mono_font_size);
+            .text_size(cx.theme().mono_font_size)
+            .context_menu(move |menu, _, cx| Self::editor_menu(&tab, menu, cx));
+        let editor = div()
+            .size_full()
+            .capture_action(
+                cx.listener(|this, _: &Paste, window, cx| this.before_paste(window, cx)),
+            )
+            .child(editor);
+        let is_query = self.document.kind == Kind::Sql;
+        let toolbar = h_flex()
+            .h_9()
+            .px_2()
+            .gap_1()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(match is_query {
+                true => self.render_toolbar(cx).into_any_element(),
+                false => div().flex_1().into_any_element(),
+            })
+            .child(self.render_kind(cx));
+        let content = match is_query {
+            true => v_resizable("query-panels")
+                .child(
+                    resizable_panel()
+                        .size_range(px(80.)..px(4000.))
+                        .child(editor),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(240.))
+                        .size_range(px(80.)..px(4000.))
+                        .child(self.output.clone()),
+                )
+                .into_any_element(),
+            false => editor.into_any_element(),
+        };
         v_flex()
             .size_full()
-            .child(self.render_toolbar(cx))
-            .children(self.render_changed(cx))
+            .child(toolbar)
+            .children(self.render_changed(cx).filter(|_| is_query))
             .children(self.render_notice(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("query-panels")
-                        .child(
-                            resizable_panel()
-                                .size_range(px(80.)..px(4000.))
-                                .child(div().size_full().child(editor)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(240.))
-                                .size_range(px(80.)..px(4000.))
-                                .child(self.output.clone()),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

@@ -1,11 +1,13 @@
 //! Writes a result to an Excel or CSV file.
 
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fmt::Display,
     fs,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet, XlsxError};
@@ -51,9 +53,48 @@ pub struct Saved {
     pub cut: usize,
 }
 
+/// The files that are being written. An app that ends does not wait for them,
+/// so they have to be removed then.
+#[derive(Clone, Default)]
+pub struct Unfinished(Arc<Mutex<HashSet<PathBuf>>>);
+
+impl gpui_kit::Global for Unfinished {}
+
+impl Unfinished {
+    fn paths(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, path: &Path) -> Listed {
+        self.paths().insert(path.to_owned());
+        Listed(self.clone(), path.to_owned())
+    }
+
+    /// Whatever is still writing fails and leaves nothing behind.
+    pub fn remove(&self) {
+        for path in self.paths().drain() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Takes the file off the list when it is in its place or was given up.
+struct Listed(Unfinished, PathBuf);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.0.paths().remove(&self.1);
+    }
+}
+
 /// Writes all rows of `part`. See [`Writer`].
-pub fn save(part: &Part, chosen: &Path, kind: FileKind) -> Result<Saved, String> {
-    let mut writer = Writer::new(&part.names, chosen, kind)?;
+pub fn save(
+    part: &Part,
+    chosen: &Path,
+    kind: FileKind,
+    unfinished: &Unfinished,
+) -> Result<Saved, String> {
+    let mut writer = Writer::new(&part.names, chosen, kind, unfinished)?;
     writer.add(part.rows())?;
     writer.complete()?.put_in_place()
 }
@@ -71,6 +112,7 @@ pub struct Writer {
     names: Vec<String>,
     rows: usize,
     contents: Contents,
+    listed: Listed,
 }
 
 struct Place {
@@ -89,10 +131,16 @@ pub struct Complete {
     file: NamedTempFile,
     place: Place,
     saved: Saved,
+    _listed: Listed,
 }
 
 impl Writer {
-    pub fn new(names: &[String], chosen: &Path, kind: FileKind) -> Result<Self, String> {
+    pub fn new(
+        names: &[String],
+        chosen: &Path,
+        kind: FileKind,
+        unfinished: &Unfinished,
+    ) -> Result<Self, String> {
         let extension = OsStr::new(kind.extension());
         let complete = chosen
             .extension()
@@ -118,8 +166,14 @@ impl Writer {
             must_be_free: !complete,
         };
         let contents = Contents::new(names, &place.path, kind);
+        let contents = contents.map_err(|error| failed(&path, &error))?;
+        let file = match &contents {
+            Contents::Csv(file) => file.get_ref(),
+            Contents::Excel(_, file) => file,
+        };
         Ok(Self {
-            contents: contents.map_err(|error| failed(&path, &error))?,
+            listed: unfinished.add(file.path()),
+            contents,
             path,
             place,
             names: names.to_vec(),
@@ -150,6 +204,7 @@ impl Writer {
         Ok(Complete {
             file: file.map_err(|error| failed(&self.path, &error))?,
             place: self.place,
+            _listed: self.listed,
             saved: Saved {
                 path: self.path,
                 rows: self.rows,
@@ -221,7 +276,8 @@ fn text_of(error: impl Display) -> String {
     error.to_string()
 }
 
-fn temporary_file(folder: &Path) -> io::Result<NamedTempFile> {
+/// A file that takes the place of another one when it is complete.
+pub(super) fn temporary_file(folder: &Path) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".timora-");
     // As for any new file, instead of only for this user.
@@ -512,7 +568,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let rows = values.into_iter().map(|value| vec![value, Value::Int(0)]);
         let part = part(&["value", "end"], rows.collect());
-        let saved = save(&part, &folder.path().join("a.xlsx"), FileKind::Excel).unwrap();
+        let saved = save(
+            &part,
+            &folder.path().join("a.xlsx"),
+            FileKind::Excel,
+            &Unfinished::default(),
+        )
+        .unwrap();
         let mut book: Xlsx<_> = open_workbook(&saved.path).unwrap();
         let formulas = book.worksheet_formula("Sheet1").unwrap();
         assert!(formulas.used_cells().next().is_none(), "there are formulas");
@@ -534,7 +596,13 @@ mod tests {
                 vec![Value::Bool(true), date("2024-02-29 12:00:00")],
             ],
         );
-        let saved = save(&part, &folder.path().join("a.csv"), FileKind::Csv).unwrap();
+        let saved = save(
+            &part,
+            &folder.path().join("a.csv"),
+            FileKind::Csv,
+            &Unfinished::default(),
+        )
+        .unwrap();
 
         let bytes = fs::read(&saved.path).unwrap();
         let contents = bytes.strip_prefix(b"\xef\xbb\xbf").expect("a UTF-8 mark");
@@ -641,7 +709,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let names = vec!["a"; EXCEL_COLUMNS + 1];
         let wide = part(&names, Vec::new());
-        let error = save(&wide, &folder.path().join("a.xlsx"), FileKind::Excel).unwrap_err();
+        let error = save(
+            &wide,
+            &folder.path().join("a.xlsx"),
+            FileKind::Excel,
+            &Unfinished::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("16,384 columns. Export to CSV"), "{error}");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     }
@@ -650,7 +724,13 @@ mod tests {
     fn more_rows_than_fit_continue_on_another_sheet() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.xlsx");
-        let mut writer = Writer::new(&["id".into()], &path, FileKind::Excel).unwrap();
+        let mut writer = Writer::new(
+            &["id".into()],
+            &path,
+            FileKind::Excel,
+            &Unfinished::default(),
+        )
+        .unwrap();
         let Contents::Excel(book, _) = &mut writer.contents else {
             panic!("not an Excel file")
         };
@@ -682,7 +762,8 @@ mod tests {
             let path = folder.path().join(format!("a.{}", kind.extension()));
             fs::write(&path, "old").unwrap();
             let start = || {
-                let mut writer = Writer::new(&["id".into()], &path, kind).unwrap();
+                let mut writer =
+                    Writer::new(&["id".into()], &path, kind, &Unfinished::default()).unwrap();
                 writer.add([&[Value::Int(1)][..]].into_iter()).unwrap();
                 writer
             };
@@ -697,7 +778,14 @@ mod tests {
     fn files_are_replaced_whole_or_not_at_all() {
         let folder = tempfile::tempdir().unwrap();
         let part = part(&["a"], vec![vec![Value::Int(1)]]);
-        let save = |name: &str| save(&part, &folder.path().join(name), FileKind::Csv);
+        let save = |name: &str| {
+            save(
+                &part,
+                &folder.path().join(name),
+                FileKind::Csv,
+                &Unfinished::default(),
+            )
+        };
         let read = |name: &str| fs::read_to_string(folder.path().join(name)).unwrap();
         let names = || {
             let files = fs::read_dir(folder.path()).unwrap();
@@ -737,5 +825,21 @@ mod tests {
             names(),
             ["a.CSV", "folder.csv", "protected.csv", "sales.2024.csv"]
         );
+    }
+
+    #[test]
+    fn ending_the_app_leaves_no_part_of_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        for kind in [FileKind::Csv, FileKind::Excel] {
+            let (path, unfinished) = (folder.path().join("a.any"), Unfinished::default());
+            let path = path.with_extension(kind.extension());
+            let count = || fs::read_dir(folder.path()).unwrap().count();
+            let writer = Writer::new(&["id".into()], &path, kind, &unfinished).unwrap();
+            assert_eq!(count(), 1);
+            unfinished.remove();
+            assert_eq!(count(), 0);
+            let ended = writer.complete().and_then(Complete::put_in_place);
+            assert!(ended.is_err() && !path.exists());
+        }
     }
 }

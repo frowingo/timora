@@ -32,7 +32,7 @@ use timora_core::{
 
 use super::{
     CopyResult, CopyWithNames,
-    export::{self, FileKind, Saved},
+    export::{self, FileKind, Saved, Unfinished},
     result::{Part, ResultTable},
 };
 
@@ -142,6 +142,10 @@ impl Phase {
 }
 
 impl Output {
+    pub fn is_empty(&self) -> bool {
+        self.results.is_empty() && self.messages.is_empty()
+    }
+
     pub fn new() -> Self {
         Self {
             results: Vec::new(),
@@ -428,11 +432,13 @@ impl Output {
     /// Exports the rows that are loaded.
     pub fn export_loaded(&mut self, what: ResultToExport, cx: &mut Context<Self>) {
         let chosen = ask_for_path(&what, cx);
+        let unfinished = cx.default_global::<Unfinished>().clone();
         self.show_export(Exporting::Choosing, cx);
         self.export.task = Some(cx.spawn(async move |this, cx| {
             let ended = match chosen.await {
                 Ok(Some(path)) => {
-                    let save = async move { export::save(&what.part, &path, what.kind) };
+                    let save =
+                        async move { export::save(&what.part, &path, what.kind, &unfinished) };
                     cx.background_spawn(save).await.map(Some)
                 }
                 Ok(None) => Ok(None),

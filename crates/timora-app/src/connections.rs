@@ -72,6 +72,8 @@ pub type Opened = (Session, RequestHandle, Events);
 pub struct Connections {
     /// `None` until the file has been read.
     list: Option<Vec<SavedConnection>>,
+    /// The file could not be read, so `list` says nothing about it.
+    unreadable: bool,
     /// Which state of the file `list` shows.
     revision: u64,
     /// Something about the file the user has to know.
@@ -103,6 +105,7 @@ impl Connections {
                 Ok(loaded) => this.show(loaded, cx),
                 Err(error) => {
                     this.list.get_or_insert_default();
+                    this.unreadable = true;
                     this.notice = Some(error.into());
                     cx.notify();
                 }
@@ -111,6 +114,7 @@ impl Connections {
         .detach();
         Self {
             list: None,
+            unreadable: false,
             revision: 0,
             notice: None,
             file,
@@ -122,6 +126,11 @@ impl Connections {
 
     pub fn list(&self) -> Option<&[SavedConnection]> {
         self.list.as_deref()
+    }
+
+    /// Whether a connection that is not in the list may still exist.
+    pub fn is_unreadable(&self) -> bool {
+        self.unreadable
     }
 
     pub fn notice(&self) -> Option<&SharedString> {
@@ -304,6 +313,7 @@ impl Connections {
         if loaded.revision >= self.revision {
             self.revision = loaded.revision;
             self.list = Some(loaded.connections);
+            self.unreadable = false;
         }
         cx.notify();
     }

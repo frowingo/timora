@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     commands,
     connections::{ConnectionFile, ConnectionId, Connections, Passwords, SavedConnection},
+    query::{Restored, TabFolder},
     workspace::Workspace,
 };
 
@@ -76,6 +77,11 @@ impl Setup {
         cx.new(|cx| Connections::new(file, passwords, runtime, driver, cx))
     }
 
+    /// Where the open tabs are kept.
+    pub fn tabs(&self) -> PathBuf {
+        self.folder.path().join("tabs")
+    }
+
     pub fn file(&self) -> PathBuf {
         self.folder.path().join("connections.json")
     }
@@ -87,7 +93,7 @@ impl Setup {
 
     pub fn open(&self, cx: &mut TestAppContext) -> Ui {
         let connections = self.connections(cx);
-        Ui::open(connections, cx)
+        Ui::open_with(connections, TabFolder::open(Some(self.tabs())), cx)
     }
 }
 
@@ -470,11 +476,20 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// Without a place to keep tabs.
     pub fn open(connections: Entity<Connections>, cx: &mut TestAppContext) -> Self {
+        Self::open_with(connections, TabFolder::open(None), cx)
+    }
+
+    fn open_with(
+        connections: Entity<Connections>,
+        tabs: (TabFolder, Restored),
+        cx: &mut TestAppContext,
+    ) -> Self {
         cx.update(gpui_kit::init);
         cx.update(commands::init);
         let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(connections, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(connections, tabs, window, cx));
             Root::new(workspace, window, cx)
         });
         let ui = Self {
@@ -628,7 +643,29 @@ impl Ui {
     pub fn close_window(&self, cx: &mut TestAppContext) -> bool {
         let closes = VisualTestContext::from_window(self.window, cx).simulate_close();
         cx.run_until_parked();
+        if closes {
+            self.crash(cx);
+        }
         closes
+    }
+
+    /// Lets the time pass that Timora waits after a change.
+    pub fn wait(&self, cx: &mut TestAppContext) {
+        self.end_animations(cx);
+    }
+
+    /// Ends the app as the user does.
+    pub fn quit(&self, cx: &mut TestAppContext) {
+        self.close_window(cx);
+        assert!(!self.window_is_open(cx));
+        cx.update(|_| ());
+    }
+
+    /// Ends the app without a chance to do anything.
+    pub fn crash(&self, cx: &mut TestAppContext) {
+        self.with(cx, |window, _| window.remove_window());
+        // What was in the window goes with the next update.
+        cx.update(|_| ());
     }
 
     pub fn window_is_open(&self, cx: &mut TestAppContext) -> bool {

@@ -11,9 +11,11 @@ use timora_drivers::SqlServer;
 
 use super::*;
 use crate::{
-    connections::SavedConnection,
+    connections::{ConnectionFile, SavedConnection},
     testing::{Setup, Ui, click_at, container},
 };
+
+mod tabs;
 
 /// Titles of the open tabs, with the active one in brackets.
 fn tabs(pane: &Entity<QueryPane>, cx: &App) -> Vec<String> {
@@ -33,7 +35,7 @@ fn open_pane(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<QueryPane>)
     let connections = Setup::new().connections(cx);
     let mut pane = None;
     let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
-        let view = cx.new(|cx| QueryPane::new(connections, window, cx));
+        let view = cx.new(|cx| QueryPane::new(connections, TabFolder::open(None), window, cx));
         pane = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -76,7 +78,7 @@ fn closing_the_last_tab_opens_an_empty_one(cx: &mut TestAppContext) {
 
         window.click(("close-query", 1usize), cx);
         window.render_frame(cx);
-        let answer = window.within("surface").find_by_label("Close");
+        let answer = window.within("surface").find_by_label("Don’t Save");
         click_at(answer.bounds().center(), window, cx);
         assert_eq!(tabs(&pane, cx), ["[Query 2]"]);
         assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "");
@@ -432,9 +434,10 @@ fn closing_a_tab_cancels_its_query(cx: &mut TestAppContext) {
     let (_, text) = ui.question(cx).expect("a question");
     assert_eq!(
         text,
-        "Its text is not saved and will be lost. What is still running in it will be cancelled."
+        "Its text is in no file and will be lost if you don’t save it. What is still running in \
+         it will be cancelled."
     );
-    ui.answer("Close", cx);
+    ui.answer("Don’t Save", cx);
     wait_until_cancelled(&setup, &ui, "wait a", cx);
     ui.wait_until("the session to close", cx, |_| {
         setup.driver.sessions.load(Ordering::SeqCst) == 0
@@ -987,8 +990,11 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
         write(&ui, "SELECT 1", cx);
         close_tab(&ui, way, number, cx);
         let (title, text) = ui.question(cx).expect("a question");
-        assert_eq!(title, format!("Close “Query {number}”?"));
-        assert_eq!(text, "Its text is not saved and will be lost.");
+        assert_eq!(title, format!("Save “Query {number}” before closing?"));
+        assert_eq!(
+            text,
+            "Its text is in no file and will be lost if you don’t save it."
+        );
         // The same shortcut again does not add a second question.
         ui.with(cx, |window, cx| window.press("secondary-w", cx));
         assert!(ui.question(cx).is_some());
@@ -1001,7 +1007,7 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
         assert!(has_tab(&ui, number, cx), "Cancel keeps it");
 
         close_tab(&ui, way, number, cx);
-        ui.answer("Close", cx);
+        ui.answer("Don’t Save", cx);
         assert!(!has_tab(&ui, number, cx));
         number += 1;
 
@@ -1013,68 +1019,6 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
             number += 1;
         }
     }
-}
-
-#[gpui_kit::test]
-fn quitting_asks_once_for_all_tabs(cx: &mut TestAppContext) {
-    let (setup, ui, _) = setup(cx);
-    write(&ui, "SELECT 1", cx);
-    ui.click("new-query", cx);
-    for quit in 0..3 {
-        let leave = |cx: &mut TestAppContext| match quit {
-            0 => assert!(!ui.close_window(cx)),
-            1 => ui.with(cx, |window, cx| window.press("secondary-q", cx)),
-            _ => ui.command(crate::commands::Quit, cx),
-        };
-        leave(cx);
-        let one = "The text of “Query 1” is not saved and will be lost.".to_owned();
-        assert_eq!(ui.question(cx), Some(("Quit Timora?".into(), one)));
-        ui.escape(cx);
-        assert_eq!(ui.question(cx), None);
-        assert!(ui.window_is_open(cx));
-    }
-
-    setup.driver.state().held.insert("wait a".into());
-    run(&ui, "wait a", cx);
-    wait_until_asked(&setup, &ui, "wait a", cx);
-    ui.with(cx, |window, cx| window.press("secondary-q", cx));
-    let (_, text) = ui.question(cx).expect("a question");
-    assert_eq!(
-        text,
-        "The text of 2 queries is not saved and will be lost. What is still running will be \
-         cancelled."
-    );
-    ui.answer("Quit", cx);
-    assert!(!ui.window_is_open(cx));
-    // There is no window left to wait with.
-    let started = std::time::Instant::now();
-    while setup.driver.sessions.load(Ordering::SeqCst) > 0 {
-        assert!(started.elapsed().as_secs() < 20, "the session stays open");
-        cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(setup.driver.state().cancelled.contains(&"wait a".into()));
-}
-
-#[gpui_kit::test]
-fn quitting_without_text_does_not_ask(cx: &mut TestAppContext) {
-    let (_setup, ui, _) = setup(cx);
-    write(&ui, "  \n", cx);
-    assert!(ui.close_window(cx));
-    ui.with(cx, |window, cx| window.press("secondary-q", cx));
-    assert!(!ui.window_is_open(cx));
-}
-
-#[gpui_kit::test]
-fn quitting_asks_above_an_open_form(cx: &mut TestAppContext) {
-    let (_setup, ui, _) = setup(cx);
-    write(&ui, "SELECT 1", cx);
-    ui.click("add-connection", cx);
-    assert!(!ui.close_window(cx));
-    assert!(!ui.close_window(cx), "again, without a second question");
-    ui.escape(cx);
-    assert_eq!(ui.question(cx), None);
-    assert!(ui.form_is_open(cx));
 }
 
 /// Saves another server for a connection.

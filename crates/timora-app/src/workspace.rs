@@ -1,9 +1,9 @@
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, Root, Theme, TitleBar, WindowExt as _,
-        dialog::DialogId,
+        button::ButtonVariant,
         resizable::{h_resizable, resizable_panel},
         status_bar::StatusBar,
         v_flex,
@@ -11,13 +11,20 @@ use gpui_kit::{
     div, px,
 };
 
+use std::time::Duration;
+
 use crate::{
     connections::{AddConnection, Connections, SavedConnection, open_form},
     explorer::Explorer,
-    query::{CancelQuery, CloseQuery, NewQuery, QueryPane, RunQuery, ask_to_quit},
+    query::{
+        BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
+        SaveQuery, SaveQueryAs, TabFolder,
+    },
 };
 
 pub const KEY_CONTEXT: &str = "Workspace";
+/// How long closing the window waits for the disk.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// The main window: connections on the left, queries on the right.
 ///
@@ -26,20 +33,21 @@ pub struct Workspace {
     connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
-    /// The last question whether to quit. It may be closed already.
-    question: Option<DialogId>,
+    /// Writes the tabs a last time before the window closes.
+    closing: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
 
 impl Workspace {
     pub fn new(
         connections: Entity<Connections>,
+        tabs: (TabFolder, Restored),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Theme::sync_system_appearance(Some(window), cx);
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
-        let queries = cx.new(|cx| QueryPane::new(connections.clone(), window, cx));
+        let queries = cx.new(|cx| QueryPane::new(connections.clone(), tabs, window, cx));
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -48,7 +56,7 @@ impl Workspace {
         });
         Self {
             connections,
-            question: None,
+            closing: None,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
                     Theme::sync_system_appearance(Some(window), cx);
@@ -62,25 +70,42 @@ impl Workspace {
         }
     }
 
-    /// Closes the window, which quits the app, and asks first if text would be
-    /// lost.
+    /// Closes the window, which quits the app. What was open comes back at the
+    /// next start, so there is nothing to ask.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_close(window, cx) {
             window.remove_window();
         }
     }
 
-    /// Whether nothing would be lost. Otherwise this asks, and closes the window
-    /// if the user agrees.
+    /// Whether the open tabs are on disk. Otherwise this writes them first and
+    /// closes the window then.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.queries.read(cx).loses(cx).is_none() {
+        if self.closing.is_some() {
+            return false;
+        }
+        let Some(save) = self.queries.update(cx, |pane, cx| pane.save_tabs(cx)) else {
+            self.queries.update(cx, |pane, cx| pane.cancel_all(cx));
             return true;
-        }
-        if let Some(earlier) = self.question.take() {
-            window.close_dialog_by_id(earlier, cx);
-        }
-        self.question = Some(ask_to_quit(&self.queries, window, cx, |window, _| {
-            window.remove_window();
+        };
+        self.closing = Some(cx.spawn_in(window, async move |this, cx| {
+            let too_long = cx.background_executor().timer(PATIENCE);
+            let saved = tokio::select! {
+                saved = save => saved,
+                () = too_long => Err("The disk did not answer in time.".into()),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing = None;
+                match saved {
+                    Err(error) if this.queries.read(cx).has_unsaved_text(cx) => {
+                        ask_to_quit(error, window, cx);
+                    }
+                    _ => {
+                        this.queries.update(cx, |pane, cx| pane.cancel_all(cx));
+                        window.remove_window();
+                    }
+                }
+            });
         }));
         false
     }
@@ -105,6 +130,25 @@ impl Workspace {
     }
 }
 
+/// Only if the open tabs could not be kept.
+fn ask_to_quit(error: SharedString, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .title("Quit and lose the open tabs?")
+            .description(format!(
+                "Timora couldn’t keep them for the next start. {error} Cancel to save what you \
+                 need to a file."
+            ))
+            .show_cancel(true)
+            .ok_text("Quit")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(|_, window, _| {
+                window.remove_window();
+                true
+            })
+    });
+}
+
 /// Closes every window. The app ends with the last one, see `main`.
 pub fn quit(cx: &mut App) {
     let mut found = false;
@@ -113,7 +157,7 @@ pub fn quit(cx: &mut App) {
         let closed = window.downcast::<Root>().map(|window| {
             window.update(cx, |root, window, cx| {
                 let view = root.view().clone().downcast::<Workspace>().ok()?;
-                // `root` is in use, and asking needs it.
+                // `root` is in use, and closing needs it.
                 window.defer(cx, move |window, cx| {
                     view.update(cx, |workspace, cx| workspace.close(window, cx));
                 });
@@ -148,6 +192,22 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseQuery, window, cx| {
                 this.queries
                     .update(cx, |pane, cx| pane.close_active(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.open_files(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SaveQuery, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.save_active(false, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SaveQueryAs, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.save_active(true, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &BeautifyJson, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.beautify_active(window, cx));
             }))
             .on_action(cx.listener(|this, _: &RunQuery, window, cx| {
                 this.queries

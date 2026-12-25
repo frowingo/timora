@@ -1,19 +1,28 @@
 //! Open queries, in tabs.
 
 mod closing;
+mod document;
 mod export;
 mod export_all;
 mod highlight;
+mod json;
+mod kept;
+mod kind;
 mod output;
 mod result;
 mod tab;
+mod text_file;
+
+use std::{fs, path::PathBuf};
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, actions,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     assets::IconName,
     component::{
-        Sizable as _,
+        Sizable as _, WindowExt as _,
+        alert::Alert,
         button::{Button, ButtonVariants as _},
         spinner::Spinner,
         tab::{Tab, TabBar},
@@ -25,9 +34,12 @@ use gpui_kit::{
 
 use crate::connections::{Connections, SavedConnection};
 
+use document::ReadFile;
+use export::Unfinished;
+use kept::{Keeper, Tabs};
 use tab::QueryTab;
 
-pub use closing::ask_to_quit;
+pub use kept::{Restored, TabFolder};
 
 actions!(
     query,
@@ -36,10 +48,23 @@ actions!(
         CloseQuery,
         RunQuery,
         CancelQuery,
+        OpenFile,
+        SaveQuery,
+        SaveQueryAs,
+        BeautifyJson,
         CopyResult,
         CopyWithNames
     ]
 );
+
+/// Ending the app does not wait for exports.
+pub fn init(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        cx.default_global::<Unfinished>().remove();
+        async {}
+    })
+    .detach();
+}
 
 /// Open queries: a tab bar and the active one.
 ///
@@ -48,7 +73,14 @@ pub struct QueryPane {
     connections: Entity<Connections>,
     tabs: Vec<OpenTab>,
     active: usize,
+    /// The highest number that a tab has had.
     opened: usize,
+    keeper: Entity<Keeper>,
+    /// Something about the kept tabs the user has to know.
+    notice: Option<SharedString>,
+    /// Reads the files that the user chose.
+    opening: Option<Task<()>>,
+    _keeper: Subscription,
 }
 
 struct OpenTab {
@@ -58,33 +90,211 @@ struct OpenTab {
 }
 
 impl QueryPane {
+    /// Shows the tabs that were open last time, or an empty one.
     pub fn new(
         connections: Entity<Connections>,
+        (folder, restored): (TabFolder, Restored),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let keeper = cx.new(|cx| Keeper::new(folder, cx));
         let mut pane = Self {
             connections,
             tabs: Vec::new(),
             active: 0,
             opened: 0,
+            _keeper: cx.observe(&keeper, |_, _, cx| cx.notify()),
+            keeper,
+            notice: restored.notice.map(SharedString::from),
+            opening: None,
         };
-        pane.open(window, cx);
+        let Tabs { tabs, active } = restored.tabs;
+        pane.opened = tabs.iter().map(|tab| tab.about.number).max().unwrap_or(0);
+        for tab in tabs {
+            // Windows whose tabs come together can have used the same numbers.
+            let number = match pane.position(tab.about.number, cx) {
+                Some(_) => pane.next_number(),
+                None => tab.about.number,
+            };
+            let connections = pane.connections.clone();
+            let view = cx.new(|cx| QueryTab::restore(tab, number, connections, window, cx));
+            pane.add(view, cx);
+        }
+        match pane.tabs.is_empty() {
+            true => pane.open(window, cx),
+            false => pane.activate(active.min(pane.tabs.len() - 1), window, cx),
+        }
         pane
+    }
+
+    fn next_number(&mut self) -> usize {
+        self.opened += 1;
+        self.opened
+    }
+
+    fn add(&mut self, view: Entity<QueryTab>, cx: &mut Context<Self>) {
+        self.tabs.push(OpenTab {
+            _changes: cx.observe(&view, |this, _, cx| {
+                this.keep(cx);
+                cx.notify();
+            }),
+            view,
+        });
+    }
+
+    /// Hands over the tabs as they are now, to be written soon.
+    fn keep(&self, cx: &mut Context<Self>) {
+        let tabs = self.tabs.iter().map(|tab| tab.view.read(cx).kept(cx));
+        let tabs = Tabs {
+            tabs: tabs.collect(),
+            active: self.active,
+        };
+        self.keeper.update(cx, |keeper, cx| keeper.keep(tabs, cx));
+    }
+
+    /// Writes the open tabs now, or returns `None` if they are on disk already.
+    pub fn save_tabs(&self, cx: &mut Context<Self>) -> Option<Task<Result<(), SharedString>>> {
+        self.keep(cx);
+        self.keeper.update(cx, |keeper, cx| {
+            (!keeper.is_saved()).then(|| keeper.save_now(cx))
+        })
+    }
+
+    /// Stops everything that runs, when the window closes.
+    pub fn cancel_all(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.view.update(cx, |tab, cx| tab.cancel(cx));
+        }
+    }
+
+    /// Whether quitting without the kept tabs would lose text.
+    pub fn has_unsaved_text(&self, cx: &App) -> bool {
+        let mut tabs = self.tabs.iter();
+        tabs.any(|tab| tab.view.read(cx).has_unsaved_text(cx))
+    }
+
+    fn position(&self, number: usize, cx: &App) -> Option<usize> {
+        let mut tabs = self.tabs.iter();
+        tabs.position(|tab| tab.view.read(cx).number() == number)
     }
 
     /// Opens an empty query in a new tab and focuses it. It uses the connection
     /// of the active one.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened += 1;
-        let (number, connections) = (self.opened, self.connections.clone());
+        let (number, connections) = (self.next_number(), self.connections.clone());
         let from = self.tabs.get(self.active).map(|tab| tab.view.clone());
         let view = cx.new(|cx| QueryTab::new(number, from.as_ref(), connections, window, cx));
-        self.tabs.push(OpenTab {
-            _changes: cx.observe(&view, |_, _, cx| cx.notify()),
-            view,
-        });
+        self.add(view, cx);
         self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    /// Lets the user choose files and opens each in a tab.
+    pub fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let paths = match chosen.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        say(
+                            window,
+                            cx,
+                            "Couldn’t show the open dialog",
+                            format!("{error}."),
+                        );
+                    });
+                    return;
+                }
+                _ => return,
+            };
+            let mut failed = Vec::new();
+            for path in paths {
+                let Ok(open) = this.read_with(cx, |this, cx| this.open_paths(cx)) else {
+                    return;
+                };
+                let read = cx.background_spawn({
+                    let path = path.clone();
+                    async move {
+                        let same = |other: &PathBuf| match fs::canonicalize(&path) {
+                            Ok(real) => fs::canonicalize(other).is_ok_and(|other| other == real),
+                            Err(_) => false,
+                        };
+                        match open.into_iter().find(|(_, other)| same(other)) {
+                            Some((number, _)) => Ok(Err(number)),
+                            None => ReadFile::read(path).map(Ok),
+                        }
+                    }
+                });
+                let read = read.await;
+                let shown = this.update_in(cx, |this, window, cx| match read {
+                    Ok(Ok(file)) => this.show_file(file, window, cx),
+                    Ok(Err(number)) => {
+                        if let Some(index) = this.position(number, cx) {
+                            this.activate(index, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let name = path.file_name().unwrap_or(path.as_os_str());
+                        failed.push((name.to_string_lossy().into_owned(), error));
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            let (title, text) = match failed.as_slice() {
+                [] => return,
+                [(name, error)] => (format!("Couldn’t open “{name}”"), error.clone()),
+                several => {
+                    let lines = several
+                        .iter()
+                        .map(|(name, error)| format!("“{name}”: {error}"));
+                    let lines: Vec<_> = lines.collect();
+                    let title = format!("Couldn’t open {} files", several.len());
+                    (title, lines.join(" "))
+                }
+            };
+            let _ = this.update_in(cx, |_, window, cx| say(window, cx, title, text));
+        }));
+    }
+
+    fn open_paths(&self, cx: &App) -> Vec<(usize, PathBuf)> {
+        let tabs = self.tabs.iter().map(|tab| tab.view.read(cx));
+        tabs.filter_map(|tab| Some((tab.number(), tab.document.path()?.to_owned())))
+            .collect()
+    }
+
+    fn show_file(&mut self, file: ReadFile, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.active().read(cx);
+        let replaced = before.is_untouched(cx).then(|| before.number());
+        self.open(window, cx);
+        self.active()
+            .clone()
+            .update(cx, |tab, cx| tab.show_file(file, window, cx));
+        if let Some(number) = replaced {
+            self.close(number, window, cx);
+        }
+    }
+
+    pub fn save_active(&mut self, elsewhere: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // It could be the question whether to save.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.active()
+            .clone()
+            .update(cx, |tab, cx| tab.save(elsewhere, window, cx).detach());
+    }
+
+    pub fn beautify_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active()
+            .clone()
+            .update(cx, |tab, cx| tab.beautify(window, cx));
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -119,8 +329,7 @@ impl QueryPane {
 
     /// Closes a tab, which also cancels its query and closes its session.
     fn close(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut tabs = self.tabs.iter();
-        let Some(index) = tabs.position(|tab| tab.view.read(cx).number() == number) else {
+        let Some(index) = self.position(number, cx) else {
             return;
         };
         if self.tabs.len() == 1 {
@@ -137,6 +346,7 @@ impl QueryPane {
         self.active()
             .clone()
             .update(cx, |tab, cx| tab.focus(window, cx));
+        self.keep(cx);
         cx.notify();
     }
 
@@ -146,7 +356,8 @@ impl QueryPane {
             .iter()
             .map(|tab| {
                 let tab = tab.view.read(cx);
-                (tab.number(), tab.title(), tab.is_running())
+                let changed = tab.document.is_changed();
+                (tab.number(), tab.title(), changed, tab.is_running())
             })
             .collect();
         TabBar::new("query-tabs")
@@ -154,10 +365,13 @@ impl QueryPane {
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.activate(*index, window, cx);
             }))
-            .children(tabs.into_iter().map(|(number, title, running)| {
+            .children(tabs.into_iter().map(|(number, title, changed, running)| {
                 let close = format!("Close {title}");
                 Tab::new()
-                    .label(title)
+                    .label(match changed {
+                        true => format!("{title} •").into(),
+                        false => title,
+                    })
                     .when(running, |tab| {
                         tab.prefix(div().pl_2().child(Spinner::new().xsmall()))
                     })
@@ -185,12 +399,56 @@ impl QueryPane {
     }
 }
 
+impl QueryPane {
+    fn render_notices(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let problem = self.keeper.read(cx).problem().map(|why| {
+            let text = format!(
+                "Your open tabs will not be there at the next start. {why} Save what you need to \
+                 a file."
+            );
+            Alert::error("tabs-problem", text).title("Couldn’t keep the open tabs")
+        });
+        let notice = self.notice.clone().map(|notice| {
+            Alert::warning("tabs-notice", notice).on_close(cx.listener(|this, _, _, cx| {
+                this.notice = None;
+                cx.notify();
+            }))
+        });
+        let text = self.keeper.read(cx).problem().or(self.notice.as_ref())?;
+        Some(
+            v_flex()
+                .id("kept-tabs-notice")
+                .role(gpui_kit::Role::Group)
+                .aria_label(text.clone())
+                .test_support()
+                .flex_shrink_0()
+                .p_2()
+                .gap_2()
+                .children(problem)
+                .children(notice),
+        )
+    }
+}
+
+fn say(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+) {
+    let (title, text) = (title.into(), text.into());
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert.title(title.clone()).description(text.clone())
+    });
+}
+
 impl Render for QueryPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .min_w_0()
             .child(self.render_tabs(cx))
+            .children(self.render_notices(cx))
             .child(div().flex_1().min_h_0().child(self.active().clone()))
     }
 }

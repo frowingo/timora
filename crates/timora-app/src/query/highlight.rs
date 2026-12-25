@@ -14,9 +14,31 @@ use gpui_kit::{
 };
 use timora_core::{Highlighter, LineState, TokenKind};
 
-/// The kit colours the text itself if it gets no highlighter, but only for the
-/// languages it was built with, and Timora builds it with none.
-pub fn factory(language: Option<&'static dyn Highlighter>) -> InputHighlighterFactory {
+use super::{json, kind::Kind};
+
+/// In bytes. Longer lines are not wrapped and have no colours, because both
+/// work on the whole line, with every key. On a megabyte of JSON in one line
+/// wrapping alone took two seconds.
+const LONGEST_LINE: usize = 10_000;
+
+/// Fast also for a long text: a line that is too long covers at least one of
+/// the places that are looked at.
+pub fn has_very_long_line(text: &Rope) -> bool {
+    let mut places = (LONGEST_LINE..text.len()).step_by(LONGEST_LINE);
+    places.any(|place| {
+        let row = text.offset_to_point(place).row;
+        text.slice_line(row).len() > LONGEST_LINE
+    })
+}
+
+/// Once an editor has a factory it cannot go back to the kit's own grammars. A
+/// tab can change its kind, so all colours come from here.
+pub fn factory(kind: Kind, sql: Option<&'static dyn Highlighter>) -> InputHighlighterFactory {
+    let language = match kind {
+        Kind::Sql => sql,
+        Kind::Json => Some(&json::Colours as &dyn Highlighter),
+        Kind::Text => None,
+    };
     Rc::new(move |_| language.map(|language| Box::new(Colours::new(language)) as _))
 }
 
@@ -77,8 +99,9 @@ impl Colours {
 }
 
 impl InputHighlighter for Colours {
+    /// Only the kit's own features ask for it, and none of them is in use.
     fn language(&self) -> SharedString {
-        "sql".into()
+        SharedString::default()
     }
 
     fn update(
@@ -105,7 +128,11 @@ impl InputHighlighter for Colours {
             if offset >= range.end {
                 break;
             }
-            let line = self.text.slice_line(row).to_string();
+            let line = self.text.slice_line(row);
+            if line.len() > LONGEST_LINE {
+                continue;
+            }
+            let line = line.to_string();
             self.language.tokens(&line, *state, &mut |token, kind| {
                 let start = (offset + token.start).max(covered);
                 let end = (offset + token.end).min(range.end);
@@ -220,6 +247,29 @@ mod tests {
         let keyword = theme.style("keyword").expect("a colour for keywords");
         assert_eq!(styles[0], (0..6, keyword));
         assert_eq!(styles[2], (7..10, keyword), "TOP");
+    }
+
+    #[test]
+    fn very_long_lines_have_no_colours() {
+        let long = "1,".repeat(LONGEST_LINE);
+        let mut colours = colours();
+        colours.change(None, &Rope::from(format!("{long}\nSELECT")));
+        let theme = HighlightTheme::default_light();
+        let styles = colours.styles(&(0..long.len() + 7), &*theme);
+        let ranges: Vec<_> = styles.into_iter().map(|(range, _)| range).collect();
+        assert_eq!(ranges, [0..long.len() + 1, long.len() + 1..long.len() + 7]);
+    }
+
+    #[test]
+    fn finds_a_very_long_line_anywhere() {
+        let line = |length: usize| "a".repeat(length);
+        let found = |text: String| has_very_long_line(&Rope::from(text));
+        assert!(!found(String::new()));
+        assert!(!found(format!("{}\n", line(LONGEST_LINE)).repeat(5)));
+        for before in [0, 1, LONGEST_LINE - 1, LONGEST_LINE, 25_000] {
+            let short = "ab\n".repeat(before / 3 + 1);
+            assert!(found(format!("{short}{}\n{short}", line(LONGEST_LINE + 1))));
+        }
     }
 
     /// Prints times instead of checking them, because machines differ. Run it
