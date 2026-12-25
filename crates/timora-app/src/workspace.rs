@@ -4,7 +4,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Root, Sizable as _, TitleBar, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Root, Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel},
@@ -21,15 +21,15 @@ use std::time::Duration;
 use crate::{
     connections::{AddConnection, Connections, SavedConnection, open_form},
     explorer::{Browse, Explorer},
-    icons,
+    icons, keys,
     query::{
         BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
         SaveQuery, SaveQueryAs, TabFolder,
     },
-    theme,
+    search, theme,
 };
 
-actions!(workspace, [ToggleSidebar, ToggleResults]);
+actions!(workspace, [Search, ToggleSidebar, ToggleResults]);
 
 pub const KEY_CONTEXT: &str = "Workspace";
 /// How long closing the window waits for the disk.
@@ -43,6 +43,9 @@ pub struct Workspace {
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
     shows_sidebar: bool,
+    /// Waits for what the user chooses in the search. It has to outlive its dialog
+    /// for the answer to arrive.
+    searching: Option<(Entity<search::Search>, Subscription)>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
@@ -67,6 +70,7 @@ impl Workspace {
         Self {
             connections,
             shows_sidebar: true,
+            searching: None,
             closing: None,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
@@ -146,9 +150,59 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shows_sidebar = !self.shows_sidebar;
+        if !self.shows_sidebar {
+            // Shortcuts do nothing while something hidden has the focus.
+            self.queries.update(cx, |pane, cx| pane.focus(window, cx));
+        }
         cx.notify();
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The answer to a question comes first.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let search = search::Search::open(&self.explorer, window, cx);
+        let answer = cx.subscribe_in(
+            &search,
+            window,
+            |this, _, found: &search::Found, window, cx| match found {
+                search::Found::Table(table) => {
+                    this.shows_sidebar = true;
+                    this.explorer
+                        .update(cx, |explorer, cx| explorer.show_table(table, cx));
+                    cx.notify();
+                }
+                search::Found::Command(action) => {
+                    // Commands go to what has the focus.
+                    this.queries.update(cx, |pane, cx| pane.focus(window, cx));
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }
+            },
+        );
+        self.searching = Some((search, answer));
+    }
+
+    /// In the middle of the title bar.
+    fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = "Search tables and commands";
+        Button::new("search")
+            .outline()
+            .small()
+            .w_full()
+            .max_w(px(460.))
+            .accessibility_label(label)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Search).small())
+                    .child(label)
+                    .children(keys::text(&Search, window)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.search(window, cx)))
     }
 
     fn render_window_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -166,7 +220,11 @@ impl Workspace {
                 .tooltip(label)
         };
         h_flex()
-            .ml_auto()
+            .flex_1()
+            .justify_end()
+            // As wide as the window buttons on the left, so that the search is
+            // in the middle of the window.
+            .when(cfg!(target_os = "macos"), |this| this.ml(px(80.)))
             .px_2()
             .gap_1()
             .child(
@@ -175,7 +233,7 @@ impl Workspace {
                     IconName::PanelLeft,
                     label(self.shows_sidebar, "Sidebar"),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .child(
                 button(
@@ -185,8 +243,9 @@ impl Workspace {
                 )
                 // Only a query has results.
                 .disabled(results.is_none())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.queries.update(cx, |pane, cx| pane.toggle_results(cx));
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.queries
+                        .update(cx, |pane, cx| pane.toggle_results(window, cx));
                 })),
             )
     }
@@ -292,7 +351,7 @@ pub fn quit(cx: &mut App) {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("workspace")
             .size_full()
@@ -331,9 +390,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 this.queries.update(cx, |pane, cx| pane.cancel_active(cx));
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleResults, _, cx| {
-                this.queries.update(cx, |pane, cx| pane.toggle_results(cx));
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleResults, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.toggle_results(window, cx));
             }))
             .on_action(cx.listener(|this, _: &AddConnection, window, cx| {
                 open_form(&this.connections, None, window, cx);
@@ -342,6 +405,8 @@ impl Render for Workspace {
                 TitleBar::new()
                     // Linux only. The other systems ask `on_window_should_close`.
                     .on_close_window(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                    .child(div().flex_1())
+                    .child(self.render_search(window, cx))
                     .child(self.render_window_buttons(cx)),
             )
             .child(

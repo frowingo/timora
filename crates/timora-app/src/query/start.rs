@@ -1,21 +1,19 @@
 //! What is shown while no tab is open.
 
 use gpui_kit::{
-    Action, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Action, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         button::{Button, ButtonVariants as _},
-        h_flex,
-        kbd::Kbd,
-        v_flex,
+        h_flex, v_flex,
     },
-    div,
 };
 
 use super::{NewQuery, OpenFile, QueryPane};
 use crate::{
     connections::{AddConnection, open_form},
-    icons, theme,
+    icons, keys, theme,
+    workspace::Search,
 };
 
 impl QueryPane {
@@ -55,6 +53,19 @@ impl QueryPane {
                     )
                     .child(
                         command(
+                            "start-search",
+                            "Search tables and commands",
+                            &Search,
+                            window,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // The window opens it, and gets what the focus gets.
+                            this.start_focus.focus(window, cx);
+                            window.dispatch_action(Box::new(Search), cx);
+                        })),
+                    )
+                    .child(
+                        command(
                             "start-connection",
                             "Add connection…",
                             &AddConnection,
@@ -79,30 +90,6 @@ fn command(id: &'static str, label: &'static str, action: &dyn Action, window: &
                 .w_full()
                 .justify_between()
                 .child(label)
-                .child(keys(action, window)),
+                .children(keys::boxes(action, window)),
         )
-}
-
-/// The shortcut with one box for each key.
-fn keys(action: &dyn Action, window: &Window) -> AnyElement {
-    let Some(binding) = window.highest_precedence_binding_for_action(action) else {
-        return div().into_any_element();
-    };
-    let Some(key) = binding.keystrokes().first() else {
-        return div().into_any_element();
-    };
-    let text = Kbd::format(&gpui_kit::Keystroke {
-        modifiers: *key.modifiers(),
-        key: key.key().into(),
-        key_char: None,
-    });
-    // `⇧⌘N` on macOS, `Ctrl+Shift+N` elsewhere.
-    let keys: Vec<String> = match text.contains('+') {
-        true => text.split('+').map(str::to_owned).collect(),
-        false => text.chars().map(String::from).collect(),
-    };
-    h_flex()
-        .gap_1()
-        .children(keys.into_iter().map(Kbd::label))
-        .into_any_element()
 }

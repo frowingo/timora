@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    IntoElement, KeyBinding, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, actions,
     assets::IconName,
@@ -62,6 +62,25 @@ pub struct Browse {
     pub query: String,
 }
 
+/// A table of an open connection.
+#[derive(Clone)]
+pub struct FoundTable {
+    /// The name to show.
+    pub name: SharedString,
+    pub kind: DatabaseKind,
+    connection: ConnectionId,
+    connection_name: SharedString,
+    database: String,
+    table: Table,
+}
+
+impl FoundTable {
+    /// Where it is, for example `shop, Local server`.
+    pub fn place(&self) -> SharedString {
+        format!("{}, {}", self.database, self.connection_name).into()
+    }
+}
+
 impl EventEmitter<Browse> for Explorer {}
 
 struct OpenConnection {
@@ -98,6 +117,11 @@ fn place_id(connection: ConnectionId, place: &Place) -> SharedString {
         Place::Database(database) => format!("{connection}/{database:?}"),
     }
     .into()
+}
+
+fn table_id(place: &SharedString, table: &Table) -> SharedString {
+    let Table { schema, name } = table;
+    format!("{place}/{schema:?}/{name:?}").into()
 }
 
 impl Explorer {
@@ -228,6 +252,50 @@ impl Explorer {
     fn open_table(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(browse) = self.browse(row, cx) {
             cx.emit(browse);
+        }
+    }
+
+    /// The tables that are loaded, in the order of the sidebar.
+    pub fn tables(&self, cx: &App) -> Vec<FoundTable> {
+        let saved = self.connections.read(cx).list().unwrap_or_default();
+        let catalogs = saved.iter().filter_map(|saved| self.catalog(saved.id));
+        let catalogs = catalogs.map(|catalog| catalog.read(cx));
+        catalogs
+            .filter(|catalog| catalog.is_connected())
+            .flat_map(|catalog| {
+                let connection = catalog.connection();
+                catalog.tables().map(|(database, counted)| FoundTable {
+                    name: counted.label.clone(),
+                    kind: connection.kind,
+                    connection: connection.id,
+                    connection_name: SharedString::from(&connection.name),
+                    database: database.to_owned(),
+                    table: counted.table.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Selects a table in the sidebar, and opens it if its database can do that.
+    pub fn show_table(&mut self, found: &FoundTable, cx: &mut Context<Self>) {
+        let Some(catalog) = self.catalog(found.connection).cloned() else {
+            return;
+        };
+        let place = Place::Database(found.database.clone());
+        catalog.update(cx, |catalog, cx| {
+            catalog.expand(&Place::Server, cx);
+            catalog.expand(&place, cx);
+        });
+        self.update_tree(cx);
+        let id = table_id(&place_id(found.connection, &place), &found.table);
+        self.tree.update(cx, |tree, cx| {
+            if let Some(index) = tree.index_of(&id) {
+                tree.set_selected_index(Some(index), cx);
+                tree.scroll_to_item(index, ScrollStrategy::Center);
+            }
+        });
+        if let Some(row) = self.rows.get(&id).cloned() {
+            self.open_table(&row, cx);
         }
     }
 
@@ -398,8 +466,7 @@ impl Explorer {
             View::Contents(Contents::Tables(tables)) => {
                 item.children(tables.iter().enumerate().map(|(index, counted)| {
                     let name = counted.label.clone();
-                    let Table { schema, name: own } = &counted.table;
-                    let id = SharedString::from(format!("{id}/{schema:?}/{own:?}"));
+                    let id = table_id(&id, &counted.table);
                     let label = match counted.rows {
                         Some(rows) => format!("{name}, {rows} {unit}").into(),
                         None => name.clone(),

@@ -4,7 +4,9 @@ mod commands;
 mod connections;
 mod explorer;
 mod icons;
+mod keys;
 mod query;
+mod search;
 #[cfg(test)]
 mod testing;
 mod theme;

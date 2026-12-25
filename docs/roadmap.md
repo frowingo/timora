@@ -58,7 +58,7 @@ Icon, themes and window as described in `docs/design/README.md`.
   see `docs/design/README.md`
 - [x] Window frame: status bar, tabs, toolbar and connection state
 - [x] Start screen when no tab is open
-- [ ] Search for tables and commands from the title bar
+- [x] Search for tables and commands from the title bar
 - [ ] Activity bar, once there is a second view for it
 
 ## Phase 2: MongoDB and PostgreSQL

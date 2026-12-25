@@ -10,7 +10,7 @@ use crate::{
         SaveQuery, SaveQueryAs,
     },
     theme::{self, AppTheme, UseMonarch, UseMorpho},
-    workspace::{self, ToggleResults, ToggleSidebar},
+    workspace::{self, Search, ToggleResults, ToggleSidebar},
 };
 
 actions!(timora, [Quit]);
@@ -39,6 +39,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
+        KeyBinding::new(shortcut!("p"), Search, None),
         KeyBinding::new(shortcut!("shift-n"), AddConnection, None),
         KeyBinding::new(shortcut!("w"), CloseQuery, None),
         KeyBinding::new(shortcut!("o"), OpenFile, None),
@@ -79,6 +80,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Cancel Query", CancelQuery),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Search Tables and Commands…", Search),
+            MenuItem::separator(),
             MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
             MenuItem::action("Show or Hide Results", ToggleResults),
             MenuItem::separator(),

@@ -205,8 +205,14 @@ sidebar and the status bar; the rest belongs to `QueryPane`.
   `app-tokens.json`. No other module names a colour that is not in `cx.theme()`.
 - The mode follows the system. The theme is chosen in the menu View > Theme and kept in
   `settings.json`, next to `connections.json`. A file that cannot be read means Morpho.
+- `search.rs` finds tables and commands. It asks no server: tables come from the lists
+  the explorer has loaded, so those of a database nobody expanded are missing, which
+  the search says. Choosing a table selects it in the sidebar, and also opens it if its
+  driver has a `browse` query. A new command of the menu belongs in its list too.
+- Hiding the sidebar or the results moves the focus to the query. Shortcuts do
+  nothing while something that is not drawn has the focus.
 - The menu bar is built again after a choice, because the theme in use has a mark.
-  There is no menu bar on Linux, so there the theme can only be set in the file.
+  There is no menu bar on Linux, so there the theme is chosen in the search.
 
 ## Explorer
 

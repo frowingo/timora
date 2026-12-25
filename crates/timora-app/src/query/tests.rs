@@ -1282,6 +1282,15 @@ fn the_sidebar_and_the_results_can_be_hidden(cx: &mut TestAppContext) {
     run(&ui, "print a", cx);
     wait_for_status(&ui, "Completed · ", cx);
     assert!(has_results(cx));
+
+    // Shortcuts still work if the results had the focus.
+    run(&ui, "columns a\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 1 row", cx);
+    let cell = cell_center(&ui, "1", cx);
+    ui.with(cx, |window, cx| click_at(cell, window, cx));
+    ui.click("toggle-results", cx);
+    ui.with(cx, |window, cx| window.press("secondary-t", cx));
+    assert!(has_tab(&ui, 2, cx));
 }
 
 #[gpui_kit::test]

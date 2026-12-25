@@ -316,8 +316,12 @@ impl QueryTab {
         is_query.then_some(!self.hides_results)
     }
 
-    pub fn toggle_results(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hides_results = !self.hides_results;
+        if self.hides_results {
+            // Shortcuts do nothing while something hidden has the focus.
+            self.focus(window, cx);
+        }
         cx.notify();
     }
 

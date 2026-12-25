@@ -359,8 +359,8 @@ impl QueryPane {
         self.active()?.read(cx).shows_results()
     }
 
-    pub fn toggle_results(&mut self, cx: &mut Context<Self>) {
-        self.update_active(cx, |tab, cx| tab.toggle_results(cx));
+    pub fn toggle_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_active(cx, |tab, cx| tab.toggle_results(window, cx));
     }
 
     /// Where the active tab runs.
@@ -401,6 +401,14 @@ impl QueryPane {
             .filter_map(|tab| tab.view.read(cx).connected())
     }
 
+    /// Gives the focus to the text of the active tab, or to the start screen.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active() {
+            Some(tab) => tab.update(cx, |tab, cx| tab.focus(window, cx)),
+            None => self.start_focus.focus(window, cx),
+        }
+    }
+
     fn active(&self) -> Option<&Entity<QueryTab>> {
         self.tabs.get(self.active).map(|tab| &tab.view)
     }
@@ -417,10 +425,7 @@ impl QueryPane {
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.min(self.tabs.len().saturating_sub(1));
-        match self.active() {
-            Some(tab) => tab.update(cx, |tab, cx| tab.focus(window, cx)),
-            None => self.start_focus.focus(window, cx),
-        }
+        self.focus(window, cx);
         self.keep(cx);
         self.follow_run(cx);
         cx.notify();
