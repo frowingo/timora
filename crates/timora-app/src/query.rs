@@ -6,6 +6,7 @@ mod export;
 mod export_all;
 mod highlight;
 mod json;
+mod json_view;
 mod kept;
 mod kind;
 mod output;
@@ -32,12 +33,15 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use crate::connections::{Connections, SavedConnection};
+use crate::{
+    connections::{Connections, SavedConnection},
+    explorer::Browse,
+};
 
 use document::ReadFile;
 use export::Unfinished;
 use kept::{Keeper, Tabs};
-use tab::QueryTab;
+use tab::{QueryTab, Target};
 
 pub use kept::{Restored, TabFolder};
 
@@ -53,7 +57,8 @@ actions!(
         SaveQueryAs,
         BeautifyJson,
         CopyResult,
-        CopyWithNames
+        CopyWithNames,
+        CopyAsJson
     ]
 );
 
@@ -186,6 +191,22 @@ impl QueryPane {
         let view = cx.new(|cx| QueryTab::new(number, from.as_ref(), connections, window, cx));
         self.add(view, cx);
         self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    /// Opens a tab that shows what is in a table.
+    pub fn browse(&mut self, browse: &Browse, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active().read(cx).is_untouched(cx) {
+            self.open(window, cx);
+        }
+        let target = Target {
+            connection: browse.connection.clone(),
+            database: Some(browse.database.clone().into()),
+        };
+        let query = browse.query.clone();
+        self.active().clone().update(cx, |tab, cx| {
+            tab.start(target, query, window, cx);
+            tab.focus(window, cx);
+        });
     }
 
     /// Lets the user choose files and opens each in a tab.

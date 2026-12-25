@@ -409,7 +409,7 @@ fn files_open_in_tabs_of_their_kind(cx: &mut TestAppContext) {
     assert!(
         ui.label("query-notice", cx)
             .unwrap()
-            .starts_with("Only SQL")
+            .starts_with("Only a query")
     );
 
     // Formatting is not a change, and only saving writes it.

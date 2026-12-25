@@ -155,11 +155,11 @@ impl QueryTab {
                 false => vec![tab.editor.read(cx).text().clone()],
             },
         });
-        tab.set_kind(about.kind, cx);
         tab.target = about.connection.map(|connection| Target {
             connection,
             database: about.database.map(SharedString::from),
         });
+        tab.set_kind(about.kind, cx);
         tab.follow_connections(cx);
         tab
     }
@@ -215,6 +215,11 @@ impl QueryTab {
             marked: contents.marked,
             clean,
         });
+        // A query for another database than the one the tab was opened for.
+        let fits = |target: &Target| Kind::of_database(target.connection.kind) == kind;
+        if kind.is_query() && !self.target.as_ref().is_some_and(fits) {
+            self.leave_connection();
+        }
         self.set_kind(kind, cx);
         let encoding = contents.encoding.map(|encoding| {
             format!(
@@ -230,7 +235,7 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.set_wraps(can_wrap(&Rope::from(text.as_str())), window, cx);
         // It reports no change, because nobody typed.
         self.editor
@@ -273,7 +278,8 @@ impl QueryTab {
         }
         if text.len() == 0 {
             document.decided = Decided::Content;
-            self.set_kind(Kind::default(), cx);
+            let kind = self.query_kind();
+            self.set_kind(kind, cx);
             return;
         }
         if document.decided != Decided::Content {
@@ -289,12 +295,27 @@ impl QueryTab {
         }));
     }
 
-    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    /// What a query on the connection of the tab is, and a tab without text.
+    pub(super) fn query_kind(&self) -> Kind {
+        self.target.as_ref().map_or_else(Kind::default, |target| {
+            Kind::of_database(target.connection.kind)
+        })
+    }
+
+    /// A query is always one for the connection of the tab, if it has one.
+    pub(super) fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let kind = match kind.is_query() && self.target.is_some() {
+            true => self.query_kind(),
+            false => kind,
+        };
         if self.document.kind == kind {
             return;
         }
         self.document.kind = kind;
-        let highlighter = self.connections.read(cx).highlighter();
+        let connections = self.connections.read(cx);
+        let highlighter = kind
+            .language()
+            .and_then(|language| connections.highlighter(language));
         self.editor.update(cx, |editor, cx| {
             editor.set_highlighter_factory(highlight::factory(kind, highlighter), cx);
         });
@@ -504,6 +525,9 @@ impl QueryTab {
         let (kind, tab) = (self.document.kind, cx.weak_entity());
         // Without a file the contents can decide.
         let by_content = self.document.file.is_none();
+        // With a connection there is only one language for queries.
+        let language = self.target.as_ref().map(|_| self.query_kind());
+        let fits = move |kind: &&Kind| !kind.is_query() || language.is_none_or(|own| own == **kind);
         let decided = self.document.decided;
         h_flex()
             .gap_1()
@@ -530,7 +554,7 @@ impl QueryTab {
                                     let _ = tab.update(cx, |tab, cx| tab.choose_kind(chosen, cx));
                                 })
                         };
-                        let menu = Kind::ALL.iter().fold(menu, |menu, other| {
+                        let menu = Kind::ALL.iter().filter(fits).fold(menu, |menu, other| {
                             menu.item(choice(other.label(), *other == kind, Some(*other)))
                         });
                         menu.when(by_content, |menu| {

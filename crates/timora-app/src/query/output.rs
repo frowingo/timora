@@ -12,9 +12,9 @@ use gpui_kit::{
     ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, Window, anchored,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
         alert::Alert,
-        button::{Button, ButtonVariants as _},
+        button::{Button, ButtonGroup, ButtonVariants as _},
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         spinner::Spinner,
@@ -31,9 +31,10 @@ use timora_core::{
 };
 
 use super::{
-    CopyResult, CopyWithNames,
+    CopyAsJson, CopyResult, CopyWithNames,
     export::{self, FileKind, Saved, Unfinished},
-    result::{Part, ResultTable},
+    json_view::JsonView,
+    result::{FIELD_LIMIT, Items, Part, ResultTable},
 };
 
 /// More results than this get a menu, because their tabs do not fit.
@@ -42,7 +43,9 @@ const TABS_WITHOUT_MENU: usize = 6;
 const COMPLETED: &str = "Completed";
 
 pub struct Output {
-    results: Vec<Entity<TableState<ResultTable>>>,
+    results: Vec<ResultView>,
+    /// The user wants to see documents as JSON. Stays for the next runs.
+    as_json: bool,
     messages: Vec<Message>,
     /// Draws only the visible messages.
     message_list: ListState,
@@ -57,7 +60,13 @@ pub struct Output {
     clock: Task<()>,
     cell_menu: Option<CellMenu>,
     export: Export,
-    _selections: Vec<Subscription>,
+}
+
+struct ResultView {
+    table: Entity<TableState<ResultTable>>,
+    /// `None` until the user wants to see it.
+    json: Option<Entity<JsonView>>,
+    _selection: Subscription,
 }
 
 /// The menu of a cell. The table only offers one for rows.
@@ -100,8 +109,8 @@ struct Export {
 pub enum Exporting {
     /// The user is choosing a file.
     Choosing,
-    /// So many rows have arrived from the server.
-    Rows(usize),
+    /// So many have arrived from the server.
+    Items(Items, usize),
     Cancelling,
 }
 
@@ -149,6 +158,7 @@ impl Output {
     pub fn new() -> Self {
         Self {
             results: Vec::new(),
+            as_json: false,
             messages: Vec::new(),
             message_list: ListState::new(0, ListAlignment::Top, px(200.)),
             shown: Shown::Result(0),
@@ -159,7 +169,6 @@ impl Output {
             clock: Task::ready(()),
             cell_menu: None,
             export: Export::default(),
-            _selections: Vec::new(),
         }
     }
 
@@ -167,6 +176,7 @@ impl Output {
     pub fn start(&mut self, phase: Phase, cx: &mut Context<Self>) {
         *self = Self {
             export: mem::take(&mut self.export),
+            as_json: self.as_json,
             ..Self::new()
         };
         self.status = Status::Running {
@@ -229,10 +239,11 @@ impl Output {
                 self.row_limit = Some(limit);
                 self.note(format!(
                     "{} Any results after them are left out.",
-                    limit_text(limit)
+                    limit_text(self.items(cx), limit)
                 ));
             }
         }
+        self.update_json(window, cx);
         cx.notify();
     }
 
@@ -288,9 +299,11 @@ impl Output {
                 .cell_selectable(true)
                 .multiple(true)
         });
-        self._selections
-            .push(cx.subscribe_in(&table, window, Self::on_table_event));
-        self.results.push(table);
+        self.results.push(ResultView {
+            _selection: cx.subscribe_in(&table, window, Self::on_table_event),
+            table,
+            json: None,
+        });
         self.suggest(Shown::Result(0));
     }
 
@@ -329,8 +342,9 @@ impl Output {
         let focus = table.focus_handle(cx);
         // The commands of the menu go to the table, where they are handled.
         focus.focus(window, cx);
+        let items = table.read(cx).delegate().items();
         let view = PopupMenu::build(window, cx, |menu, _, _| {
-            copy_menu(menu.action_context(focus.clone()))
+            copy_menu(menu.action_context(focus.clone()), items)
         });
         view.focus_handle(cx).focus(window, cx);
         self.cell_menu = Some(CellMenu {
@@ -351,13 +365,60 @@ impl Output {
 
     fn shown_result(&self) -> Option<(usize, &Entity<TableState<ResultTable>>)> {
         match self.shown {
-            Shown::Result(index) => Some((index, self.results.get(index)?)),
+            Shown::Result(index) => Some((index, &self.results.get(index)?.table)),
             Shown::Messages => None,
         }
     }
 
-    /// Copies the selected rows, or else the selected cell.
-    fn copy(&mut self, with_names: bool, cx: &mut Context<Self>) {
+    fn shows_documents(&self, cx: &App) -> bool {
+        self.shown_result()
+            .is_some_and(|(_, table)| table.read(cx).delegate().items() == Items::Documents)
+    }
+
+    /// What the results of the run consist of.
+    fn items(&self, cx: &App) -> Items {
+        let mut results = self.results.iter();
+        let documents =
+            |result: &ResultView| result.table.read(cx).delegate().items() == Items::Documents;
+        match !self.results.is_empty() && results.all(documents) {
+            true => Items::Documents,
+            false => Items::Rows,
+        }
+    }
+
+    fn show_as_json(&mut self, as_json: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.as_json = as_json;
+        self.update_json(window, cx);
+        cx.notify();
+    }
+
+    /// Writes the JSON again if it is on the screen and documents were added.
+    fn update_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Shown::Result(index) = self.shown else {
+            return;
+        };
+        if !self.as_json || !self.shows_documents(cx) {
+            return;
+        }
+        let Some(result) = self.results.get_mut(index) else {
+            return;
+        };
+        let json = result
+            .json
+            .get_or_insert_with(|| cx.new(|cx| JsonView::new(window, cx)));
+        let table = result.table.read(cx).delegate();
+        if json.read(cx).is_behind(table.len()) {
+            let part = table.part(None, None);
+            json.update(cx, |json, cx| json.show(part, window, cx));
+        }
+    }
+
+    /// Copies the selected rows, or else the selected cell, as this text.
+    fn copy(
+        &mut self,
+        text: impl FnOnce(&Part) -> String + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, table)) = self.shown_result() else {
             return;
         };
@@ -370,7 +431,7 @@ impl Output {
             return;
         }
         // Values can be megabytes long.
-        let text = cx.background_spawn(async move { part.to_clipboard(with_names) });
+        let text = cx.background_spawn(async move { text(&part) });
         cx.spawn(async move |_, cx| {
             let text = text.await;
             cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
@@ -417,7 +478,7 @@ impl Output {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, what) = (this.clone(), what.clone());
             alert
-                .title(format!("Export only {}?", row_count(what.part.len())))
+                .title(format!("Export only {}?", what.part.count()))
                 .description(why.clone())
                 .show_cancel(true)
                 .ok_text("Export")
@@ -464,7 +525,7 @@ impl Output {
 
     fn fill(&self, cx: &mut Context<Self>, add: impl FnOnce(&mut ResultTable) -> bool) {
         if let Some(result) = self.results.last() {
-            result.update(cx, |table, cx| {
+            result.table.update(cx, |table, cx| {
                 if add(table.delegate_mut()) {
                     table.refresh(cx);
                 }
@@ -510,12 +571,13 @@ impl Output {
             .px_2()
             .menu(results > TABS_WITHOUT_MENU)
             .selected_index(selected)
-            .on_click(cx.listener(move |this, index: &usize, _, cx| {
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 this.picked = true;
                 this.shown = match *index < results {
                     true => Shown::Result(*index),
                     false => Shown::Messages,
                 };
+                this.update_json(window, cx);
                 cx.notify();
             }))
             .children(
@@ -523,18 +585,44 @@ impl Output {
                     .chain(["Messages".into()])
                     .map(|title| Tab::new().label(title)),
             )
-            .suffix(self.render_export(cx))
+            .suffix(
+                h_flex()
+                    .gap_1()
+                    .children(self.shows_documents(cx).then(|| self.render_views(cx)))
+                    .child(self.render_export(cx)),
+            )
+    }
+
+    /// Documents can be read in two ways.
+    fn render_views(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = |id: &'static str, label: &'static str, selected| {
+            Button::new(id).label(label).selected(selected)
+        };
+        ButtonGroup::new("document-views")
+            .ghost()
+            .small()
+            .child(view("show-table", "Table", !self.as_json))
+            .child(view("show-json", "JSON", self.as_json))
+            .on_click(cx.listener(|this, clicked: &Vec<usize>, window, cx| {
+                if let Some(index) = clicked.first() {
+                    this.show_as_json(*index == 1, window, cx);
+                }
+            }))
     }
 
     fn render_export(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = matches!(self.status, Status::Running { .. });
         let exporting = self.export.progress.is_some();
+        let documents = self.shows_documents(cx);
         let this = cx.weak_entity();
         Button::new("export-result")
             .ghost()
             .small()
             .label("Export")
-            .tooltip("Save all rows of this result as a file")
+            .tooltip(match documents {
+                true => "Save all documents of this result as a file",
+                false => "Save all rows of this result as a file",
+            })
             .dropdown_caret(true)
             .loading(exporting)
             .disabled(running || exporting || self.shown_result().is_none())
@@ -548,6 +636,7 @@ impl Output {
                 };
                 menu.item(item("Excel…", FileKind::Excel))
                     .item(item("CSV…", FileKind::Csv))
+                    .when(documents, |menu| menu.item(item("JSON…", FileKind::Json)))
             })
     }
 
@@ -557,7 +646,7 @@ impl Output {
             Ok(saved) => {
                 let mut text = format!(
                     "Exported {} to {}",
-                    row_count(saved.rows),
+                    saved.items.count(saved.rows),
                     saved.path.display()
                 );
                 if saved.sheets > 1 {
@@ -610,7 +699,13 @@ impl Output {
     fn render_export_progress(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let label = SharedString::from(match self.export.progress? {
             Exporting::Choosing => return None,
-            Exporting::Rows(rows) => format!("Exporting all rows · {} so far", count(rows)),
+            Exporting::Items(items, number) => {
+                let all = match items {
+                    Items::Rows => "rows",
+                    Items::Documents => "documents",
+                };
+                format!("Exporting all {all} · {} so far", count(number))
+            }
             Exporting::Cancelling => "Cancelling the export".into(),
         });
         Some(
@@ -636,17 +731,25 @@ impl Output {
         let running = matches!(self.status, Status::Running { .. });
         let placeholder = match self.shown {
             Shown::Result(index) => match self.results.get(index) {
-                Some(result) => {
-                    let table = DataTable::new(result)
+                Some(ResultView {
+                    json: Some(json), ..
+                }) if self.as_json => return json.clone().into_any_element(),
+                Some(ResultView { table, .. }) => {
+                    let table = DataTable::new(table)
                         .small()
                         .bordered(false)
                         .accessibility_label(format!("Result {}", index + 1));
                     return div()
                         .size_full()
-                        .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.copy(false, cx)))
-                        .on_action(
-                            cx.listener(|this, _: &CopyWithNames, _, cx| this.copy(true, cx)),
-                        )
+                        .on_action(cx.listener(|this, _: &CopyResult, _, cx| {
+                            this.copy(|part| part.to_clipboard(false), cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &CopyWithNames, _, cx| {
+                            this.copy(|part| part.to_clipboard(true), cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &CopyAsJson, _, cx| {
+                            this.copy(Part::to_json, cx);
+                        }))
                         .child(table)
                         .into_any_element();
                 }
@@ -697,7 +800,7 @@ impl Output {
     }
 
     /// How the run is going or went, for example `Completed · 3 rows · 0.52 s`.
-    fn summary(&self) -> Option<String> {
+    fn summary(&self, cx: &App) -> Option<String> {
         let (state, time) = match self.status {
             Status::Idle => return None,
             Status::Running {
@@ -709,25 +812,36 @@ impl Output {
             }
             Status::Ended { how, after } => (how, duration(after)),
         };
-        let rows = match (self.results.len(), self.rows) {
-            (0, _) => String::new(),
-            (1, 1) => " · 1 row".into(),
-            (1, rows) => format!(" · {} rows", count(rows)),
-            (results, rows) => format!(" · {} rows in {results} results", count(rows)),
+        let rows = self.items(cx).count(self.rows);
+        let rows = match self.results.len() {
+            0 => String::new(),
+            1 => format!(" · {rows}"),
+            results => format!(" · {rows} in {results} results"),
         };
         Some(format!("{state}{rows} · {time}"))
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let summary = SharedString::from(self.summary()?);
+        let summary = SharedString::from(self.summary(cx)?);
         let limit = self.row_limit.map(|limit| {
-            let text = limit_text(limit);
+            let text = limit_text(self.items(cx), limit);
             // The driver reads on, so that the statements that follow still run.
             match self.status {
                 Status::Running { .. } => format!("{text} The query is still running."),
                 _ => text,
             }
         });
+        // The table has room for the fields that come first.
+        let left_out = self
+            .shown_result()
+            .is_some_and(|(_, table)| table.read(cx).delegate().leaves_out_fields());
+        let limit = match left_out && !self.as_json {
+            true => Some(format!(
+                "{} Only the first {FIELD_LIMIT} fields have a column. JSON shows all.",
+                limit.unwrap_or_default()
+            )),
+            false => limit,
+        };
         let label = match &limit {
             Some(limit) => format!("{summary}. {limit}").into(),
             None => summary.clone(),
@@ -773,9 +887,12 @@ impl Render for Output {
     }
 }
 
-pub fn copy_menu(menu: PopupMenu) -> PopupMenu {
+pub fn copy_menu(menu: PopupMenu, items: Items) -> PopupMenu {
     menu.menu("Copy", Box::new(CopyResult))
         .menu("Copy with Column Names", Box::new(CopyWithNames))
+        .when(items == Items::Documents, |menu| {
+            menu.menu("Copy as JSON", Box::new(CopyAsJson))
+        })
 }
 
 /// Shows the save dialog. The answer is `None` if the user closed it.
@@ -794,13 +911,6 @@ pub fn ask_for_path(
     }
 }
 
-pub fn row_count(rows: usize) -> String {
-    match rows {
-        1 => "1 row".into(),
-        _ => format!("{} rows", count(rows)),
-    }
-}
-
 pub fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
     let code = code.map(|code| format!(" {code}"));
     let line = line.map(|line| format!(", line {line}"));
@@ -812,8 +922,8 @@ pub fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
     .into()
 }
 
-fn limit_text(limit: usize) -> String {
-    format!("Only the first {} rows are shown.", count(limit))
+fn limit_text(items: Items, limit: usize) -> String {
+    format!("Only the first {} are shown.", items.count(limit))
 }
 
 fn count(number: usize) -> String {

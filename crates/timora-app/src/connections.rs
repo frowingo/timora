@@ -10,7 +10,8 @@ use gpui_kit::{AppContext as _, Context, SharedString, Task, actions};
 use secrecy::SecretString;
 use timora_core::{
     Answer, Capabilities, ConnectionOptions, ConnectionString, DatabaseKind, Driver, DriverError,
-    DriverRuntime, ErrorKind, EventKind, Events, Highlighter, RequestHandle, Session,
+    DriverRuntime, ErrorKind, EventKind, Events, Highlighter, MongoDbSettings, QueryLanguage,
+    RequestHandle, Session, Table,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -65,6 +66,8 @@ impl From<&DriverError> for Problem {
     }
 }
 
+const UNSUPPORTED: &str = "This version of Timora cannot connect to this kind of database.";
+
 /// A session, its connection attempt and what it reports.
 pub type Opened = (Session, RequestHandle, Events);
 
@@ -81,7 +84,8 @@ pub struct Connections {
     file: Arc<ConnectionFile>,
     passwords: Rc<dyn Passwords>,
     runtime: DriverRuntime,
-    driver: Arc<dyn Driver>,
+    /// One for each kind of database, in the order the form offers them.
+    drivers: Vec<Arc<dyn Driver>>,
 }
 
 impl Connections {
@@ -90,7 +94,7 @@ impl Connections {
         file: ConnectionFile,
         passwords: Rc<dyn Passwords>,
         runtime: DriverRuntime,
-        driver: Arc<dyn Driver>,
+        drivers: Vec<Arc<dyn Driver>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let file = Arc::new(file);
@@ -120,7 +124,7 @@ impl Connections {
             file,
             passwords,
             runtime,
-            driver,
+            drivers,
         }
     }
 
@@ -142,38 +146,75 @@ impl Connections {
         cx.notify();
     }
 
-    /// The database a new connection is for.
-    pub fn kind(&self) -> DatabaseKind {
-        self.driver.kind()
+    /// The databases a new connection can be for.
+    fn kinds(&self) -> impl Iterator<Item = DatabaseKind> {
+        self.drivers.iter().map(|driver| driver.kind())
     }
 
-    pub fn capabilities(&self) -> Capabilities {
-        self.driver.capabilities()
+    /// `None` for a database that only another version of Timora supports.
+    fn driver(&self, kind: DatabaseKind) -> Option<&Arc<dyn Driver>> {
+        self.drivers.iter().find(|driver| driver.kind() == kind)
+    }
+
+    pub fn capabilities(&self, kind: DatabaseKind) -> Option<Capabilities> {
+        self.driver(kind).map(|driver| driver.capabilities())
     }
 
     /// The name and the port in what the user wrote as the server.
-    fn server(&self, text: &str) -> Result<(String, Option<u16>), &'static str> {
-        self.driver.server(text)
+    fn server(
+        &self,
+        kind: DatabaseKind,
+        text: &str,
+    ) -> Result<(String, Option<u16>), &'static str> {
+        match self.driver(kind) {
+            Some(driver) => driver.server(text),
+            None => Err(UNSUPPORTED),
+        }
     }
 
-    /// `None` if the text is not a connection string. An error never repeats it.
-    fn connection_string(&self, text: &str) -> Option<Result<ConnectionString, String>> {
-        self.driver.connection_string(text)
+    fn check_settings(&self, kind: DatabaseKind, settings: &MongoDbSettings) -> Result<(), String> {
+        match self.driver(kind) {
+            Some(driver) => driver.check_settings(settings),
+            None => Err(UNSUPPORTED.into()),
+        }
+    }
+
+    /// What a connection string says and which database it is for. `None` if the
+    /// text is something else. An error never repeats it.
+    fn connection_string(
+        &self,
+        text: &str,
+    ) -> Option<(DatabaseKind, Result<ConnectionString, String>)> {
+        let mut drivers = self.drivers.iter();
+        drivers.find_map(|driver| Some((driver.kind(), driver.connection_string(text)?)))
     }
 
     /// Starts connecting, to see whether it works.
-    pub fn test(&self, options: ConnectionOptions) -> Opened {
-        self.runtime.open(Arc::clone(&self.driver), options)
+    pub fn test(&self, kind: DatabaseKind, options: ConnectionOptions) -> Result<Opened, Problem> {
+        let driver = self.driver(kind).ok_or_else(|| Problem {
+            title: "Database not supported",
+            message: UNSUPPORTED.into(),
+        })?;
+        Ok(self.runtime.open(Arc::clone(driver), options))
     }
 
     /// Whether running this query a second time is certain to change nothing.
-    pub fn only_reads(&self, query: &str) -> bool {
-        self.driver.only_reads(query)
+    pub fn only_reads(&self, kind: DatabaseKind, query: &str) -> bool {
+        self.driver(kind)
+            .is_some_and(|driver| driver.only_reads(query))
+    }
+
+    /// A query that shows what is in a table, if the interface should offer it.
+    pub fn browse(&self, kind: DatabaseKind, table: &Table) -> Option<String> {
+        self.driver(kind)?.browse(table)
     }
 
     /// Colours for the text of a query.
-    pub fn highlighter(&self) -> Option<&'static dyn Highlighter> {
-        self.driver.highlighter()
+    pub fn highlighter(&self, language: QueryLanguage) -> Option<&'static dyn Highlighter> {
+        let mut drivers = self.drivers.iter();
+        drivers
+            .find(|driver| driver.capabilities().query_language == language)?
+            .highlighter()
     }
 
     /// Reads the password and starts connecting. Dropping the task stops both.
@@ -182,33 +223,32 @@ impl Connections {
         connection: &SavedConnection,
         cx: &mut Context<Self>,
     ) -> Task<Result<Opened, Problem>> {
-        let load_password = self.passwords.load(connection.id, cx);
+        // Without a user there is no password, and nothing to ask the keychain.
+        let load_password = connection
+            .has_password()
+            .then(|| self.passwords.load(connection.id, cx));
         let connection = connection.clone();
         cx.spawn(async move |this, cx| {
-            let password = load_password
-                .await
-                .map_err(|error| {
-                    Problem::password(format!(
-                        "The system keychain did not give the password. {error}"
-                    ))
-                })?
-                .ok_or_else(|| {
-                    Problem::password(
-                        "The system keychain has no password for this connection. Edit the \
-                         connection and enter it again."
-                            .into(),
-                    )
-                })?;
-            let options = ConnectionOptions {
-                host: connection.host,
-                port: connection.port,
-                database: connection.database,
-                user: connection.user,
-                password,
-                trust_server_certificate: connection.trust_server_certificate,
+            let password = match load_password {
+                Some(load) => load
+                    .await
+                    .map_err(|error| {
+                        Problem::password(format!(
+                            "The system keychain did not give the password. {error}"
+                        ))
+                    })?
+                    .ok_or_else(|| {
+                        Problem::password(
+                            "The system keychain has no password for this connection. Edit the \
+                             connection and enter it again."
+                                .into(),
+                        )
+                    })?,
+                None => SecretString::default(),
             };
-            this.update(cx, |this, _| this.test(options))
-                .map_err(|_| Problem::from(&DriverError::connection_lost()))
+            let (kind, options) = (connection.kind, connection.options(password));
+            this.update(cx, |this, _| this.test(kind, options))
+                .map_err(|_| Problem::from(&DriverError::connection_lost()))?
         })
     }
 
@@ -245,15 +285,20 @@ impl Connections {
         })
     }
 
-    /// Saves the password first, so that no connection is listed without one.
+    /// Saves the password first, so that no connection is listed without the one
+    /// it needs.
     pub fn add(
         &mut self,
         connection: SavedConnection,
-        password: &SecretString,
+        password: Option<&SecretString>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), SharedString>> {
         let id = connection.id;
-        let save_password = self.passwords.save(id, &connection.user, password, cx);
+        let save_password = password.map_or_else(
+            || Task::ready(Ok(())),
+            |password| self.passwords.save(id, &connection.user, password, cx),
+        );
+        let has_password = password.is_some();
         let passwords = Rc::clone(&self.passwords);
         let file = Arc::clone(&self.file);
         cx.spawn(async move |this, cx| {
@@ -269,8 +314,10 @@ impl Connections {
                     Ok(())
                 }
                 Err(error) => {
-                    // The user already sees why saving failed.
-                    let _ = cx.update(|cx| passwords.delete(id, cx)).await;
+                    if has_password {
+                        // The user already sees why saving failed.
+                        let _ = cx.update(|cx| passwords.delete(id, cx)).await;
+                    }
                     Err(error.into())
                 }
             }
@@ -278,7 +325,8 @@ impl Connections {
     }
 
     /// Changes a saved connection. Without a password the saved one stays, and is
-    /// not read. If the keychain refuses a new one, the old details come back.
+    /// not read, unless the connection no longer has a user. Then it is deleted.
+    /// If the keychain refuses, the old details come back.
     ///
     /// The file comes first, because it can be put back without knowing a
     /// secret. The old password would have to be read for that.
@@ -292,26 +340,36 @@ impl Connections {
         let file = Arc::clone(&self.file);
         cx.spawn(async move |this, cx| {
             let (id, user) = (connection.id, connection.user.clone());
+            let has_password = connection.has_password();
             let replace = |connection| {
                 let file = Arc::clone(&file);
                 cx.background_spawn(async move { file.replace(connection) })
             };
             let (mut loaded, before) = replace(connection).await?;
             let mut result = Ok(());
-            if let Some(password) = password {
-                let save = cx.update(|cx| passwords.save(id, &user, &password, cx));
-                if let Err(error) = save.await {
-                    let refused = format!("The system keychain did not save the password. {error}");
-                    result = Err(match replace(before).await {
-                        Ok((restored, _)) => {
-                            loaded = restored;
-                            refused
-                        }
-                        Err(error) => format!(
-                            "{refused} The other changes were saved and could not be undone. {error}"
-                        ),
-                    });
+            let (what, keychain) = match password {
+                Some(password) => {
+                    let save = cx.update(|cx| passwords.save(id, &user, &password, cx));
+                    ("save", Some(save))
                 }
+                None if before.has_password() && !has_password => {
+                    ("delete", Some(cx.update(|cx| passwords.delete(id, cx))))
+                }
+                None => ("", None),
+            };
+            if let Some(keychain) = keychain
+                && let Err(error) = keychain.await
+            {
+                let refused = format!("The system keychain did not {what} the password. {error}");
+                result = Err(match replace(before).await {
+                    Ok((restored, _)) => {
+                        loaded = restored;
+                        refused
+                    }
+                    Err(error) => format!(
+                        "{refused} The other changes were saved and could not be undone. {error}"
+                    ),
+                });
             }
             let _ = this.update(cx, |this, cx| this.show(loaded, cx));
             result.map_err(SharedString::from)
@@ -325,7 +383,13 @@ impl Connections {
         id: ConnectionId,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), SharedString>> {
-        let delete_password = self.passwords.delete(id, cx);
+        // One that is not in the list may have a password as well.
+        let mut saved = self.list.iter().flatten();
+        let saved = saved.find(|connection| connection.id == id);
+        let delete_password = match saved.is_none_or(SavedConnection::has_password) {
+            true => self.passwords.delete(id, cx),
+            false => Task::ready(Ok(())),
+        };
         let file = Arc::clone(&self.file);
         cx.spawn(async move |this, cx| {
             delete_password.await.map_err(|error| {

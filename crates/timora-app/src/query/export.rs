@@ -1,4 +1,6 @@
-//! Writes a result to an Excel or CSV file.
+//! Writes a result to an Excel, CSV or JSON file.
+
+mod spool;
 
 use std::{
     collections::HashSet,
@@ -12,9 +14,10 @@ use std::{
 
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet, XlsxError};
 use tempfile::NamedTempFile;
-use timora_core::{RowCount, Value};
+use timora_core::{Document, RowCount, Value};
 
-use super::result::{Part, full, quoted};
+use super::result::{Items, Part, full, quoted};
+use spool::Spool;
 
 /// What fits in one sheet, with the row of names.
 const EXCEL_ROWS: usize = 1_048_576;
@@ -32,6 +35,8 @@ const MAX_WIDTH: usize = 55;
 pub enum FileKind {
     Excel,
     Csv,
+    /// Only for documents.
+    Json,
 }
 
 impl FileKind {
@@ -39,6 +44,7 @@ impl FileKind {
         match self {
             Self::Excel => "xlsx",
             Self::Csv => "csv",
+            Self::Json => "json",
         }
     }
 }
@@ -46,6 +52,7 @@ impl FileKind {
 #[derive(Debug)]
 pub struct Saved {
     pub path: PathBuf,
+    pub items: Items,
     pub rows: usize,
     /// More than one if they did not fit in one Excel sheet.
     pub sheets: usize,
@@ -94,8 +101,12 @@ pub fn save(
     kind: FileKind,
     unfinished: &Unfinished,
 ) -> Result<Saved, String> {
-    let mut writer = Writer::new(&part.names, chosen, kind, unfinished)?;
-    writer.add(part.rows())?;
+    let names = (part.items == Items::Rows).then_some(part.names.as_slice());
+    let mut writer = Writer::new(names, chosen, kind, unfinished)?;
+    match part.items {
+        Items::Rows => writer.add(part.rows())?,
+        Items::Documents => writer.add_documents(part.documents())?,
+    }
     writer.complete()?.put_in_place()
 }
 
@@ -109,6 +120,7 @@ pub fn save(
 pub struct Writer {
     path: PathBuf,
     place: Place,
+    items: Items,
     names: Vec<String>,
     rows: usize,
     contents: Contents,
@@ -124,6 +136,10 @@ struct Place {
 enum Contents {
     Csv(BufWriter<NamedTempFile>),
     Excel(Box<Book>, NamedTempFile),
+    Json(BufWriter<NamedTempFile>),
+    /// A table of documents. It begins with the names of all fields, which are
+    /// known only after the last document.
+    Spool(Box<Spool>, NamedTempFile, FileKind),
 }
 
 /// A file with all of its contents, not in its place yet.
@@ -135,8 +151,9 @@ pub struct Complete {
 }
 
 impl Writer {
+    /// Without names it is for documents.
     pub fn new(
-        names: &[String],
+        names: Option<&[String]>,
         chosen: &Path,
         kind: FileKind,
         unfinished: &Unfinished,
@@ -168,26 +185,45 @@ impl Writer {
         let contents = Contents::new(names, &place.path, kind);
         let contents = contents.map_err(|error| failed(&path, &error))?;
         let file = match &contents {
-            Contents::Csv(file) => file.get_ref(),
-            Contents::Excel(_, file) => file,
+            Contents::Csv(file) | Contents::Json(file) => file.get_ref(),
+            Contents::Excel(_, file) | Contents::Spool(_, file, _) => file,
         };
         Ok(Self {
             listed: unfinished.add(file.path()),
             contents,
             path,
             place,
-            names: names.to_vec(),
+            items: match names {
+                Some(_) => Items::Rows,
+                None => Items::Documents,
+            },
+            names: names.unwrap_or_default().to_vec(),
             rows: 0,
         })
     }
 
     pub fn add<'a>(&mut self, rows: impl Iterator<Item = &'a [Value]>) -> Result<(), String> {
         for row in rows {
+            let written = self.contents.add(&self.names, row);
+            written.map_err(|error| failed(&self.path, &error))?;
+            self.rows += 1;
+        }
+        Ok(())
+    }
+
+    pub fn add_documents<'a>(
+        &mut self,
+        documents: impl Iterator<Item = &'a Document>,
+    ) -> Result<(), String> {
+        for document in documents {
             let written = match &mut self.contents {
-                Contents::Csv(file) => {
-                    write_csv_line(file, row.iter().map(csv_cell)).map_err(text_of)
+                Contents::Json(file) => {
+                    let start = if self.rows > 0 { ",\n" } else { "\n" };
+                    write!(file, "{start}{}", document.to_json()).map_err(text_of)
                 }
-                Contents::Excel(book, _) => book.add(&self.names, row).map_err(text_of),
+                Contents::Spool(spool, ..) => spool.add(document),
+                // Made for rows with known names.
+                Contents::Csv(_) | Contents::Excel(..) => Err("it is not for documents.".into()),
             };
             written.map_err(|error| failed(&self.path, &error))?;
             self.rows += 1;
@@ -195,10 +231,14 @@ impl Writer {
         Ok(())
     }
 
-    pub fn complete(self) -> Result<Complete, String> {
+    pub fn complete(mut self) -> Result<Complete, String> {
+        if let Contents::Spool(spool, file, kind) = self.contents {
+            let table = spool.into_table(file, kind);
+            self.contents = table.map_err(|error| failed(&self.path, &error))?;
+        }
         let (sheets, cut) = match &self.contents {
-            Contents::Csv(_) => (1, 0),
             Contents::Excel(book, _) => (book.sheets, book.cut),
+            _ => (1, 0),
         };
         let file = self.contents.complete();
         Ok(Complete {
@@ -207,6 +247,7 @@ impl Writer {
             _listed: self.listed,
             saved: Saved {
                 path: self.path,
+                items: self.items,
                 rows: self.rows,
                 sheets,
                 cut,
@@ -229,10 +270,33 @@ impl Complete {
 }
 
 impl Contents {
-    fn new(names: &[String], place: &Path, kind: FileKind) -> Result<Self, String> {
+    fn new(names: Option<&[String]>, place: &Path, kind: FileKind) -> Result<Self, String> {
         let folder = place.parent().unwrap_or(Path::new("."));
         let file = temporary_file(folder).map_err(text_of)?;
+        match (names, kind) {
+            (Some(names), _) => Self::table(names, file, folder, kind),
+            (None, FileKind::Json) => {
+                let mut file = BufWriter::new(file);
+                file.write_all(b"[").map_err(text_of)?;
+                Ok(Self::Json(file))
+            }
+            (None, _) => Ok(Self::Spool(
+                Box::new(Spool::new(folder).map_err(text_of)?),
+                file,
+                kind,
+            )),
+        }
+    }
+
+    /// `folder` is for what Excel needs until the file is complete.
+    fn table(
+        names: &[String],
+        file: NamedTempFile,
+        folder: &Path,
+        kind: FileKind,
+    ) -> Result<Self, String> {
         match kind {
+            FileKind::Json => Err("only documents can be exported to JSON.".into()),
             FileKind::Csv => {
                 let mut file = BufWriter::new(file);
                 // Without this mark Excel does not read the file as UTF-8.
@@ -252,8 +316,22 @@ impl Contents {
         }
     }
 
+    fn add(&mut self, names: &[String], row: &[Value]) -> Result<(), String> {
+        match self {
+            Self::Csv(file) => write_csv_line(file, row.iter().map(csv_cell)).map_err(text_of),
+            Self::Excel(book, _) => book.add(names, row).map_err(text_of),
+            Self::Json(_) | Self::Spool(..) => Err("it is not for rows.".into()),
+        }
+    }
+
     fn complete(self) -> Result<NamedTempFile, String> {
         let file = match self {
+            Self::Json(mut file) => {
+                file.write_all(b"\n]\n").map_err(text_of)?;
+                file.into_inner()
+                    .map_err(|error| error.error().to_string())?
+            }
+            Self::Spool(_, file, _) => file,
             Self::Csv(file) => file
                 .into_inner()
                 .map_err(|error| error.error().to_string())?,
@@ -629,6 +707,94 @@ mod tests {
         assert!(text.contains("there\",\r\n\"\",0.10\r\n"), "{text}");
     }
 
+    fn documents() -> Part {
+        let document = |fields: Vec<(&str, Value)>| Document {
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        };
+        let id = Value::Other {
+            text: "65f0c1a2b3c4d5e6f7a8b9c0".into(),
+            json: "{\"$oid\": \"65f0c1a2b3c4d5e6f7a8b9c0\"}".into(),
+        };
+        let mut table = ResultTable::documents();
+        table.add_documents(vec![
+            document(vec![("_id", id), ("big", Value::Int(i64::MAX))]),
+            document(vec![
+                ("later", Value::Array(vec![date("2024-02-29 12:00:00.000")])),
+                ("big", Value::Null),
+                ("price", Value::Decimal("0.10".into())),
+            ]),
+            document(vec![("_id", text("")), ("price", Value::Float(1.5))]),
+        ]);
+        table.part(None, None)
+    }
+
+    #[test]
+    fn documents_with_different_fields_make_one_table() {
+        let folder = tempfile::tempdir().unwrap();
+        let save = |name: &str, kind| {
+            let path = folder.path().join(name);
+            save(&documents(), &path, kind, &Unfinished::default()).unwrap()
+        };
+
+        let saved = save("a.csv", FileKind::Csv);
+        assert_eq!((saved.items, saved.rows), (Items::Documents, 3));
+        assert_eq!(
+            fs::read_to_string(&saved.path).unwrap(),
+            "\u{feff}_id,big,later,price\r\n\
+             65f0c1a2b3c4d5e6f7a8b9c0,9223372036854775807,,\r\n\
+             ,,\"[{\"\"$date\"\": \"\"2024-02-29T12:00:00.000Z\"\"}]\",0.10\r\n\
+             \"\",,,1.5\r\n"
+        );
+
+        let saved = save("a.xlsx", FileKind::Excel);
+        let mut book: Xlsx<_> = open_workbook(&saved.path).unwrap();
+        let sheet = book.worksheet_range("Sheet1").unwrap();
+        let row = sheet.rows().nth(1).unwrap();
+        assert_eq!(row[1], Data::String("9223372036854775807".into()));
+        assert_eq!(sheet.rows().nth(3).unwrap()[3], Data::Float(1.5));
+
+        let saved = save("a.json", FileKind::Json);
+        assert_eq!(
+            fs::read_to_string(&saved.path).unwrap(),
+            "[\n{\"_id\": {\"$oid\": \"65f0c1a2b3c4d5e6f7a8b9c0\"}, \
+             \"big\": {\"$numberLong\": \"9223372036854775807\"}},\n\
+             {\"later\": [{\"$date\": \"2024-02-29T12:00:00.000Z\"}], \"big\": null, \
+             \"price\": {\"$numberDecimal\": \"0.10\"}},\n\
+             {\"_id\": \"\", \"price\": 1.5}\n]\n"
+        );
+        // Neither the spool nor anything else is left.
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn too_many_fields_for_a_table_are_refused_but_not_for_json() {
+        let folder = tempfile::tempdir().unwrap();
+        let fields = (0..=EXCEL_COLUMNS).map(|number| (number.to_string(), Value::Null));
+        let mut table = ResultTable::documents();
+        table.add_documents(vec![Document {
+            fields: fields.collect(),
+        }]);
+        assert!(table.leaves_out_fields());
+        let part = table.part(None, None);
+        let save = |kind| {
+            save(
+                &part,
+                &folder.path().join("a"),
+                kind,
+                &Unfinished::default(),
+            )
+        };
+
+        for kind in [FileKind::Csv, FileKind::Excel] {
+            assert!(save(kind).unwrap_err().contains("Export to JSON"));
+        }
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        assert_eq!(save(FileKind::Json).unwrap().rows, 1);
+    }
+
     #[test]
     fn excel_keeps_types_only_when_nothing_is_lost() {
         let long = Value::Int(1_234_567_890_123_456);
@@ -725,7 +891,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.xlsx");
         let mut writer = Writer::new(
-            &["id".into()],
+            Some(&["id".into()]),
             &path,
             FileKind::Excel,
             &Unfinished::default(),
@@ -763,7 +929,7 @@ mod tests {
             fs::write(&path, "old").unwrap();
             let start = || {
                 let mut writer =
-                    Writer::new(&["id".into()], &path, kind, &Unfinished::default()).unwrap();
+                    Writer::new(Some(&["id".into()]), &path, kind, &Unfinished::default()).unwrap();
                 writer.add([&[Value::Int(1)][..]].into_iter()).unwrap();
                 writer
             };
@@ -834,7 +1000,7 @@ mod tests {
             let (path, unfinished) = (folder.path().join("a.any"), Unfinished::default());
             let path = path.with_extension(kind.extension());
             let count = || fs::read_dir(folder.path()).unwrap().count();
-            let writer = Writer::new(&["id".into()], &path, kind, &unfinished).unwrap();
+            let writer = Writer::new(Some(&["id".into()]), &path, kind, &unfinished).unwrap();
             assert_eq!(count(), 1);
             unfinished.remove();
             assert_eq!(count(), 0);

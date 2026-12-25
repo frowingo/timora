@@ -32,6 +32,7 @@ fn a_connection_is_saved_without_its_password(cx: &mut TestAppContext) {
             database: Some("sales".into()),
             user: "reader".into(),
             trust_server_certificate: false,
+            mongodb: MongoDbSettings::default(),
         }
     );
     assert_eq!(setup.passwords.saved.borrow()[&saved.id], PASSWORD);
@@ -212,7 +213,7 @@ fn tests_a_connection_to_sql_server(cx: &mut TestAppContext) {
         return;
     };
     let setup = Setup::new();
-    let connections = setup.connections_with(Arc::new(SqlServer), cx);
+    let connections = setup.connections_with(vec![Arc::new(SqlServer)], cx);
     let ui = Ui::open(connections, cx);
     let expect_error = |title: &'static str, cx: &mut TestAppContext| {
         ui.click("test-connection", cx);
@@ -519,3 +520,5 @@ fn the_server_can_be_written_as_in_other_tools(cx: &mut TestAppContext) {
         ("db.example.com", "db.example.com", 1444)
     );
 }
+
+mod mongo;

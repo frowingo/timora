@@ -27,7 +27,7 @@ use timora_core::{
     DriverError, DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, Reach, RowCount,
     ServerMessage, Table, TableRowCount, Value,
 };
-use timora_drivers::SqlServer;
+use timora_drivers::{MongoDb, SqlServer};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -39,6 +39,8 @@ use crate::{
 
 #[path = "../../timora-drivers/tests/sql_server/container.rs"]
 pub mod container;
+#[path = "../../timora-drivers/tests/mongo/container.rs"]
+pub mod mongo_container;
 
 /// Longer than the driver waits for a server.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -62,12 +64,12 @@ impl Setup {
     }
 
     pub fn connections(&self, cx: &mut TestAppContext) -> Entity<Connections> {
-        self.connections_with(self.driver.clone(), cx)
+        self.connections_with(vec![self.driver.clone(), Arc::new(MongoDb)], cx)
     }
 
     pub fn connections_with(
         &self,
-        driver: Arc<dyn Driver>,
+        drivers: Vec<Arc<dyn Driver>>,
         cx: &mut TestAppContext,
     ) -> Entity<Connections> {
         // Answers come from the driver's own threads.
@@ -75,7 +77,7 @@ impl Setup {
         let file = ConnectionFile::at(self.file());
         let passwords = self.passwords.clone();
         let runtime = DriverRuntime::new().unwrap();
-        cx.new(|cx| Connections::new(file, passwords, runtime, driver, cx))
+        cx.new(|cx| Connections::new(file, passwords, runtime, drivers, cx))
     }
 
     /// Where the open tabs are kept.

@@ -3,15 +3,17 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use timora_core::{DatabaseKind, QueryLanguage};
 
 use super::json;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// The only one that can run. Also what an empty tab is.
     #[default]
     Sql,
+    /// A query as in the MongoDB shell.
+    MongoDb,
     Json,
     Text,
 }
@@ -88,11 +90,33 @@ const LOOKED_AT: usize = 64 * 1024;
 const CLEAR: usize = 3;
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Sql, Self::Json, Self::Text];
+    pub const ALL: [Self; 4] = [Self::Sql, Self::MongoDb, Self::Json, Self::Text];
+
+    /// The language of a tab that can run, or `None` for the others.
+    pub fn language(self) -> Option<QueryLanguage> {
+        match self {
+            Self::Sql => Some(QueryLanguage::Sql),
+            Self::MongoDb => Some(QueryLanguage::MongoDb),
+            Self::Json | Self::Text => None,
+        }
+    }
+
+    pub fn is_query(self) -> bool {
+        self.language().is_some()
+    }
+
+    /// The queries of this database.
+    pub fn of_database(kind: DatabaseKind) -> Self {
+        match kind {
+            DatabaseKind::MongoDb => Self::MongoDb,
+            _ => Self::Sql,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Sql => "SQL",
+            Self::MongoDb => "MongoDB",
             Self::Json => "JSON",
             Self::Text => "Plain Text",
         }
@@ -101,6 +125,8 @@ impl Kind {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Sql => "sql",
+            // As the MongoDB shell reads it.
+            Self::MongoDb => "js",
             Self::Json => "json",
             Self::Text => "txt",
         }
@@ -111,6 +137,7 @@ impl Kind {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "sql" => Some(Self::Sql),
+            "js" | "mongodb" => Some(Self::MongoDb),
             "json" => Some(Self::Json),
             "txt" | "csv" | "tsv" | "xml" | "md" | "log" | "yaml" | "yml" | "toml" | "ini" => {
                 Some(Self::Text)
@@ -126,6 +153,19 @@ impl Kind {
         if start.starts_with(['{', '[']) {
             return json::check(text).is_ok().then_some(Self::Json);
         }
+        let query = without_shell_comments(start);
+        if query.starts_with("db.") || query.starts_with("db[") {
+            return Some(Self::MongoDb);
+        }
+        // Only comments of a kind that SQL does not have, so far.
+        if query.is_empty() || query == "db" {
+            return None;
+        }
+        let start = if start.starts_with("//") {
+            query
+        } else {
+            start
+        };
         let mut end = start.len().min(LOOKED_AT);
         while !start.is_char_boundary(end) {
             end -= 1;
@@ -158,6 +198,22 @@ fn is_statement(word: &str) -> bool {
     STATEMENTS
         .iter()
         .any(|statement| statement.eq_ignore_ascii_case(word))
+}
+
+/// What follows the comments at the start of a query for MongoDB.
+fn without_shell_comments(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        let close = match text.get(..2) {
+            Some("//") => "\n",
+            Some("/*") => "*/",
+            _ => return text,
+        };
+        match text.find(close) {
+            Some(end) => text = &text[end + close.len()..],
+            None => return "",
+        }
+    }
 }
 
 /// Good enough to find the first word. Text in quotes is not looked for.
@@ -203,6 +259,13 @@ mod tests {
         ] {
             assert_eq!(Kind::of_text(sql), Some(Kind::Sql), "{sql}");
         }
+        for query in [
+            "db.users.find()",
+            " db['users'].find({ select: 1 })",
+            "// the users of this year\n/* and more */\ndb.getCollection(\"a\").countDocuments()",
+        ] {
+            assert_eq!(Kind::of_text(query), Some(Kind::MongoDb), "{query}");
+        }
         for json in ["{}", " [1, 2]\n", "{\"select\": \"SELECT 1\"}"] {
             assert_eq!(Kind::of_text(json), Some(Kind::Json), "{json}");
         }
@@ -225,6 +288,8 @@ mod tests {
             "[Order Details]",
             "-- a comment of many words, nothing else",
             "/* open comment with many words",
+            "// a comment of many words, nothing else",
+            "db",
             "dbo.sales 1, 2, 3, 4",
             "sp_help N'orders' , 1 , 2",
             "sales @year = 2026, @month = 12",
@@ -243,10 +308,11 @@ mod tests {
             "WITH totals AS (SELECT 1 AS a) SELECT * FROM totals",
             "-- some words about it\nUPDATE orders SET a = 1 WHERE id = 2",
             "INSERT INTO a VALUES (1, 2, 3)",
+            "// all of the users there are\ndb.users.find({ name: 'a b c' }).sort({ a: 1 })",
         ] {
             for (end, _) in query.char_indices() {
                 let kind = Kind::of_text(&query[..end]);
-                assert!(matches!(kind, None | Some(Kind::Sql)), "{}", &query[..end]);
+                assert!(kind.is_none_or(Kind::is_query), "{}", &query[..end]);
             }
         }
     }
@@ -256,6 +322,7 @@ mod tests {
         let kind = |name: &str| Kind::of_file(Path::new(name));
         assert_eq!(kind("a.SQL"), Some(Kind::Sql));
         assert_eq!(kind("a.sql.json"), Some(Kind::Json));
+        assert_eq!(kind("a.mongodb.js"), Some(Kind::MongoDb));
         assert_eq!(kind("a.md"), Some(Kind::Text));
         assert_eq!(kind("a.2024"), None);
         assert_eq!(kind("notes"), None);

@@ -5,9 +5,10 @@ mod catalog;
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, actions,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, actions,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -53,6 +54,15 @@ pub struct Explorer {
     rows: HashMap<SharedString, Row>,
     _subscriptions: [Subscription; 2],
 }
+
+/// The user wants to see what is in a table.
+pub struct Browse {
+    pub connection: SavedConnection,
+    pub database: String,
+    pub query: String,
+}
+
+impl EventEmitter<Browse> for Explorer {}
 
 struct OpenConnection {
     catalog: Entity<Catalog>,
@@ -135,12 +145,27 @@ impl Explorer {
     }
 
     /// Which product a connection is for.
-    fn kind(&self, id: ConnectionId, cx: &App) -> DatabaseKind {
-        let connections = self.connections.read(cx);
-        let mut saved = connections.list().unwrap_or_default().iter();
+    fn kind(&self, id: ConnectionId, cx: &App) -> Option<DatabaseKind> {
+        let mut saved = self.connections.read(cx).list()?.iter();
         saved
             .find(|saved| saved.id == id)
-            .map_or(connections.kind(), |saved| saved.kind)
+            .map(|connection| connection.kind)
+    }
+
+    /// The query that shows what is in the table of a row, and where to run it.
+    fn browse(&self, row: &Row, cx: &App) -> Option<Browse> {
+        let RowKind::Table(index) = row.kind else {
+            return None;
+        };
+        let connection = self.saved(row.connection, cx)?;
+        let catalog = self.catalog(row.connection)?.read(cx);
+        let table = &catalog.table(&row.place, index)?.table;
+        let query = self.connections.read(cx).browse(connection.kind, table)?;
+        Some(Browse {
+            connection,
+            database: row.place.database()?.to_owned(),
+            query,
+        })
     }
 
     fn saved(&self, id: ConnectionId, cx: &App) -> Option<SavedConnection> {
@@ -197,6 +222,12 @@ impl Explorer {
                 catalog.update(cx, |catalog, cx| catalog.collapse(&row.place, cx));
             }
             (None, _) => self.connect(row.connection, cx),
+        }
+    }
+
+    fn open_table(&mut self, row: &Row, cx: &mut Context<Self>) {
+        if let Some(browse) = self.browse(row, cx) {
+            cx.emit(browse);
         }
     }
 
@@ -326,6 +357,12 @@ impl Explorer {
         };
 
         let connected = catalog.is_some_and(Catalog::is_connected);
+        let has_documents =
+            catalog.is_some_and(|catalog| catalog.connection().kind == DatabaseKind::MongoDb);
+        let (no_tables, unit) = match has_documents {
+            true => ("No collections", "documents"),
+            false => ("No tables", "rows"),
+        };
         let label = match place {
             Place::Server if connected => format!("{text}, connected").into(),
             _ => text.clone(),
@@ -349,7 +386,7 @@ impl Explorer {
             View::Loading => item.child(note(RowKind::Loading, "Connecting").disabled(true)),
             View::Failed(problem) => item.child(note(RowKind::Failed, problem.title)),
             View::Contents(Contents::Tables(tables)) if tables.is_empty() => {
-                item.child(note(RowKind::Empty, "No tables").disabled(true))
+                item.child(note(RowKind::Empty, no_tables).disabled(true))
             }
             View::Contents(Contents::Databases(names)) if names.is_empty() => {
                 item.child(note(RowKind::Empty, "No databases").disabled(true))
@@ -364,7 +401,7 @@ impl Explorer {
                     let Table { schema, name: own } = &counted.table;
                     let id = SharedString::from(format!("{id}/{schema:?}/{own:?}"));
                     let label = match counted.rows {
-                        Some(rows) => format!("{name}, {rows} rows").into(),
+                        Some(rows) => format!("{name}, {rows} {unit}").into(),
                         None => name.clone(),
                     };
                     self.rows
@@ -483,13 +520,11 @@ impl Explorer {
     /// Says where the selected connection really leads after it was changed.
     fn render_outdated(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let row = self.selected(cx)?;
-        let SavedConnection {
-            host, port, user, ..
-        } = self.outdated(row.connection, cx)?;
+        let place = self.outdated(row.connection, cx)?.place();
         let title = "Old details in use";
         let message = format!(
-            "The explorer is connected to {host}:{port} as {user}. Choose Reconnect from the menu of \
-             the connection to use the new details."
+            "The explorer is connected to {place}. Choose Reconnect from the menu of the \
+             connection to use the new details."
         );
         Some(
             div()
@@ -543,7 +578,7 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     .child(slot().child(match is_connection {
                         true => {
                             let kind = this.kind(row.connection, cx);
-                            icons::connection(kind)
+                            kind.map_or_else(icons::database, icons::connection)
                                 .size_4()
                                 .text_color(match connected {
                                     true => cx.theme().success,
@@ -570,9 +605,19 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
             let rows = catalog
                 .and_then(|catalog| catalog.table(&row.place, index))
                 .and_then(|counted| counted.rows);
-            item.child(
+            let kind = catalog.map(|catalog| catalog.connection().kind);
+            let icon = icons::table(kind.unwrap_or(DatabaseKind::SqlServer));
+            let opened = (explorer.downgrade(), row.clone());
+            item.on_click(move |event, _, cx| {
+                if event.click_count() == 2 {
+                    let (explorer, row) = &opened;
+                    // Fails only when the window is closing.
+                    let _ = explorer.update(cx, |explorer, cx| explorer.open_table(row, cx));
+                }
+            })
+            .child(
                 line.child(slot())
-                    .child(slot().child(icons::table().small().text_color(muted)))
+                    .child(slot().child(icon.small().text_color(muted)))
                     .child(name)
                     .when_some(rows, |line, rows| {
                         line.child(
@@ -696,7 +741,11 @@ fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App)
     };
     let loading = catalog.is_loading(&row.place);
     let closed = !catalog.is_connected() && !loading;
-    menu.when(loading, |menu| {
+    menu.when(this.browse(row, cx).is_some(), |menu| {
+        menu.item(command("Open", |this, row, cx| this.open_table(row, cx)))
+            .separator()
+    })
+    .when(loading, |menu| {
         menu.item(command("Cancel loading", |this, row, cx| {
             this.cancel(row, cx)
         }))

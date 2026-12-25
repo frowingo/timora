@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::{
     connections::{AddConnection, Connections, SavedConnection, open_form},
-    explorer::Explorer,
+    explorer::{Browse, Explorer},
     query::{
         BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
         SaveQuery, SaveQueryAs, TabFolder,
@@ -35,7 +35,7 @@ pub struct Workspace {
     queries: Entity<QueryPane>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Workspace {
@@ -64,6 +64,10 @@ impl Workspace {
                 // The status bar says what is connected.
                 cx.observe(&explorer, |_, _, cx| cx.notify()),
                 cx.observe(&queries, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&explorer, window, |this, _, event: &Browse, window, cx| {
+                    this.queries
+                        .update(cx, |queries, cx| queries.browse(event, window, cx));
+                }),
             ],
             explorer,
             queries,

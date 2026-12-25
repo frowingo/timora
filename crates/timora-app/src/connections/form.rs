@@ -17,6 +17,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         notification::Notification,
+        radio::{Radio, RadioGroup},
         spinner::Spinner,
         v_flex,
     },
@@ -25,7 +26,7 @@ use gpui_kit::{
     px,
 };
 use secrecy::{ExposeSecret as _, SecretString};
-use timora_core::{Answer, ConnectionOptions, DriverError, ErrorKind, EventKind};
+use timora_core::{Answer, DatabaseKind, DriverError, ErrorKind, EventKind, MongoDbSettings};
 
 use super::{ConnectionId, Connections, Opened, Problem, SavedConnection};
 
@@ -38,7 +39,7 @@ pub fn open_form(
 ) {
     let title = match &saved {
         Some(saved) => format!("Edit “{}”", saved.name),
-        None => format!("New {} connection", connections.read(cx).kind()),
+        None => "New connection".into(),
     };
     let form = cx.new(|cx| ConnectionForm::new(connections.clone(), saved, window, cx));
     let footer = cx.new(|cx| Footer::new(form.clone(), cx));
@@ -75,6 +76,8 @@ struct ConnectionForm {
     /// The connection being edited, or `None` for a new one.
     saved: Option<SavedConnection>,
     dialog: Option<DialogId>,
+    /// Stays the same for a connection that is saved.
+    kind: DatabaseKind,
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
@@ -82,6 +85,12 @@ struct ConnectionForm {
     database: Entity<InputState>,
     name: Entity<InputState>,
     trust_server_certificate: bool,
+    /// Only for MongoDB, as the next two.
+    options: Entity<InputState>,
+    srv: bool,
+    tls: bool,
+    /// How long the text for the server was, to know typing from pasting.
+    host_length: usize,
     /// Set by the first Test or Save, so an untouched form shows no errors.
     checked: bool,
     /// What came of a pasted connection string.
@@ -123,6 +132,12 @@ struct FieldErrors {
     port: Option<&'static str>,
     user: Option<&'static str>,
     password: Option<&'static str>,
+    options: Option<SharedString>,
+}
+
+/// What a password is asked for, and which kinds can do without.
+fn needs_user(kind: DatabaseKind) -> bool {
+    kind != DatabaseKind::MongoDb
 }
 
 impl ConnectionForm {
@@ -132,9 +147,16 @@ impl ConnectionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let kind = match &saved {
+            Some(saved) => saved.kind,
+            None => {
+                let mut kinds = connections.read(cx).kinds();
+                kinds.next().unwrap_or(DatabaseKind::SqlServer)
+            }
+        };
         let port = match &saved {
             Some(saved) => Some(saved.port),
-            None => connections.read(cx).kind().default_port(),
+            None => kind.default_port(),
         };
         let mut input = |value: Option<&str>, placeholder: &'static str| {
             let value = value.unwrap_or_default().to_owned();
@@ -152,6 +174,10 @@ impl ConnectionForm {
             of_saved.and_then(|saved| saved.database.as_deref()),
             "Server default",
         );
+        let options = input(
+            of_saved.map(|saved| &*saved.mongodb.options),
+            "replicaSet=rs0&authSource=admin",
+        );
         // A name that only repeats the server follows it.
         let own_name = of_saved.filter(|saved| saved.name != saved.host);
         let name = input(own_name.map(|saved| &*saved.name), "Same as server");
@@ -166,7 +192,11 @@ impl ConnectionForm {
         let paste = cx.subscribe_in(&host, window, |this, host, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = host.read(cx).value();
-                if text.contains(';') && this.fill_from(&text, window, cx) {
+                let before = std::mem::replace(&mut this.host_length, text.len());
+                // An address with a scheme can also be typed, and is complete
+                // only at Test or Save.
+                let pasted = text.len() > before + 1 && text.contains("://");
+                if (pasted || text.contains(';')) && this.fill_from(&text, window, cx) {
                     // Whatever is left of it can contain the password.
                     if matches!(this.pasted, Some(Pasted::Refused(_))) {
                         host.update(cx, |host, cx| host.set_value("", window, cx));
@@ -174,7 +204,7 @@ impl ConnectionForm {
                 }
             }
         });
-        let changes = [&host, &port, &user, &password, &database]
+        let changes = [&host, &port, &user, &password, &database, &options]
             .map(|input| {
                 cx.subscribe(input, |this: &mut Self, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -188,6 +218,8 @@ impl ConnectionForm {
         Self {
             connections,
             dialog: None,
+            kind,
+            host_length: host.read(cx).value().len(),
             host,
             port,
             user,
@@ -197,6 +229,9 @@ impl ConnectionForm {
             trust_server_certificate: saved
                 .as_ref()
                 .is_some_and(|saved| saved.trust_server_certificate),
+            options,
+            srv: saved.as_ref().is_some_and(|saved| saved.mongodb.srv),
+            tls: saved.as_ref().is_some_and(|saved| saved.mongodb.tls),
             saved,
             checked: false,
             pasted: None,
@@ -211,22 +246,46 @@ impl ConnectionForm {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if !text.is_some_and(|text| self.fill_from(&text, window, cx)) {
             let text = "There is no connection string to paste. Copy one first. It starts like \
-                        this: Server=…;Database=…";
+                        this: Server=…;Database=… or mongodb://…";
             self.pasted = Some(Pasted::Refused(text.into()));
             cx.notify();
         }
     }
 
+    fn choose_kind(&mut self, kind: DatabaseKind, window: &mut Window, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.kind, kind);
+        if before == kind {
+            return;
+        }
+        let default = |kind: DatabaseKind| {
+            let port = kind.default_port().map(|port| port.to_string());
+            port.unwrap_or_default()
+        };
+        // A port of the user's own stays.
+        if self.port.read(cx).value() == default(before) {
+            self.port
+                .update(cx, |port, cx| port.set_value(default(kind), window, cx));
+        }
+        self.pasted = None;
+        self.forget_test(cx);
+    }
+
     /// Fills the fields from a connection string and keeps nothing else of it.
     /// Says whether the text was one.
     fn fill_from(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let connections = self.connections.read(cx);
-        let default_port = connections.kind().default_port();
-        let Some(read) = connections.connection_string(text) else {
+        let Some((kind, read)) = self.connections.read(cx).connection_string(text) else {
             return false;
         };
         self.forget_test(cx);
         self.save_error = None;
+        if self.saved.is_some() && kind != self.kind {
+            let text = format!(
+                "It is for {kind}, and this connection is for {}. Add a new connection for it.",
+                self.kind
+            );
+            self.pasted = Some(Pasted::Refused(text.into()));
+            return true;
+        }
         let read = match read {
             Ok(read) => read,
             Err(problem) => {
@@ -234,24 +293,30 @@ impl ConnectionForm {
                 return true;
             }
         };
-        let port = read.port.or(default_port);
+        self.kind = kind;
+        let port = read.port.or(kind.default_port());
         let port = port.map(|port| port.to_string()).unwrap_or_default();
         for (input, value) in [
             (&self.host, read.host),
             (&self.port, port),
             (&self.user, read.user.unwrap_or_default()),
             (&self.database, read.database.unwrap_or_default()),
+            (&self.options, read.mongodb.options),
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        self.host_length = self.host.read(cx).value().len();
         self.trust_server_certificate = read.trust_server_certificate;
+        (self.srv, self.tls) = (read.mongodb.srv, read.mongodb.tls);
+        let has_user = !self.user.read(cx).value().is_empty();
         match read.password {
             Some(password) => self.password.update(cx, |input, cx| {
                 input.set_value(password.expose_secret().to_owned(), window, cx);
             }),
-            None => self
+            None if has_user || needs_user(kind) => self
                 .password
                 .update(cx, |input, cx| input.focus(window, cx)),
+            None => {}
         }
         self.pasted = Some(Pasted::Filled(read.notes));
         true
@@ -268,7 +333,7 @@ impl ConnectionForm {
         let typed = text(&self.host);
         let (host, port_of_host) = match typed.is_empty() {
             true => (Err("Enter a server."), None),
-            false => match self.connections.read(cx).server(&typed) {
+            false => match self.connections.read(cx).server(self.kind, &typed) {
                 Ok((host, port)) => (Ok(host), port),
                 Err(problem) => (Err(problem), None),
             },
@@ -280,14 +345,53 @@ impl ConnectionForm {
         let user = text(&self.user);
         // Spaces can be part of a password.
         let password = self.password.read(cx).value();
+        let keeps_password = self
+            .saved
+            .as_ref()
+            .is_some_and(SavedConnection::has_password);
+        let mongodb = match self.kind {
+            DatabaseKind::MongoDb => MongoDbSettings {
+                srv: self.srv,
+                tls: self.tls,
+                options: text(&self.options),
+            },
+            _ => MongoDbSettings::default(),
+        };
+        // The name in DNS leads to servers with ports of their own.
+        let port = match mongodb.srv {
+            true => self.kind.default_port(),
+            false => port,
+        };
+        let host = match host {
+            Ok(host) if mongodb.srv && (port_of_host.is_some() || host.contains(',')) => {
+                Err("With DNS there is one name and no port.")
+            }
+            host => host,
+        };
+        let settings = self
+            .connections
+            .read(cx)
+            .check_settings(self.kind, &mongodb);
 
         let errors = FieldErrors {
             host: host.as_ref().err().copied(),
             port: port.is_none().then_some("Enter 1 to 65535."),
-            user: user.is_empty().then_some("Enter a user name."),
-            password: (password.is_empty() && self.saved.is_none()).then_some("Enter a password."),
+            user: (user.is_empty() && (needs_user(self.kind) || !password.is_empty()))
+                .then_some("Enter a user name."),
+            // Without a user name that is what is missing, or nobody signs in.
+            password: (password.is_empty()
+                && !keeps_password
+                && (needs_user(self.kind) || !user.is_empty()))
+            .then_some("Enter a password."),
+            options: settings.err().map(SharedString::from),
         };
-        let (Ok(host), Some(port), None, None) = (host, port, errors.user, errors.password) else {
+        let (Ok(host), Some(port), None, None, None) = (
+            host,
+            port,
+            errors.user,
+            errors.password,
+            errors.options.as_ref(),
+        ) else {
             return Err(errors);
         };
         Ok(Entry {
@@ -299,12 +403,13 @@ impl ConnectionForm {
                 name: Some(text(&self.name))
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| host.clone()),
-                kind: self.connections.read(cx).kind(),
+                kind: self.kind,
                 host,
                 port,
                 database: Some(text(&self.database)).filter(|database| !database.is_empty()),
                 user,
                 trust_server_certificate: self.trust_server_certificate,
+                mongodb,
             },
             password: (!password.is_empty()).then(|| SecretString::from(password.to_string())),
         })
@@ -315,6 +420,15 @@ impl ConnectionForm {
         self.checked = true;
         self.save_error = None;
         cx.notify();
+        let host = self.host.read(cx).value();
+        if host.contains("://")
+            && self.fill_from(&host, window, cx)
+            && matches!(self.pasted, Some(Pasted::Refused(_)))
+        {
+            self.host
+                .update(cx, |host, cx| host.set_value("", window, cx));
+            return None;
+        }
         let entry = self.entry(cx).ok()?;
         // Shows what `tcp:host,port` was understood as.
         let SavedConnection { host, port, .. } = &entry.connection;
@@ -337,23 +451,17 @@ impl ConnectionForm {
         };
         let opening = match password {
             Some(password) => {
-                let options = ConnectionOptions {
-                    host: connection.host,
-                    port: connection.port,
-                    database: connection.database,
-                    user: connection.user,
-                    password,
-                    trust_server_certificate: connection.trust_server_certificate,
-                };
-                Task::ready(Ok(self.connections.read(cx).test(options)))
+                let connections = self.connections.read(cx);
+                Task::ready(connections.test(connection.kind, connection.options(password)))
             }
             None => self
                 .connections
                 .update(cx, |connections, cx| connections.open(&connection, cx)),
         };
+        let kind = self.kind;
         let task = cx.spawn(async move |this, cx| {
             let result = match opening.await {
-                Ok(opened) => answer(opened).await.map_err(|error| describe(&error)),
+                Ok(opened) => answer(opened).await.map_err(|error| describe(kind, &error)),
                 Err(Problem { title, message }) => Err((title, message)),
             };
             let _ = this.update(cx, |this, cx| {
@@ -381,9 +489,9 @@ impl ConnectionForm {
         self.saving = true;
         let save = self
             .connections
-            .update(cx, |connections, cx| match (&self.saved, password) {
-                (None, Some(password)) => connections.add(connection, &password, cx),
-                (_, password) => connections.change(connection, password, cx),
+            .update(cx, |connections, cx| match &self.saved {
+                None => connections.add(connection, password.as_ref(), cx),
+                Some(_) => connections.change(connection, password, cx),
             });
         // Detached, so that closing the dialog does not stop it halfway.
         cx.spawn_in(window, async move |this, cx| {
@@ -422,7 +530,11 @@ impl ConnectionForm {
                 .label(label)
                 .child(Input::new(input).id(id).aria_label(label))
         };
-        let keeps_password = self.saved.is_some();
+        let keeps_password = self
+            .saved
+            .as_ref()
+            .is_some_and(SavedConnection::has_password);
+        let is_mongodb = self.kind == DatabaseKind::MongoDb;
         let password = Input::new(&self.password)
             .id("connection-password")
             .aria_label("Password")
@@ -431,13 +543,15 @@ impl ConnectionForm {
             .columns(4)
             .child(
                 field("Server", "connection-host", &self.host)
-                    .col_span(3)
+                    .col_span(if self.uses_dns() { 4 } else { 3 })
                     .when_some(errors.host, |field, error| field.error(error)),
             )
-            .child(
-                field("Port", "connection-port", &self.port)
-                    .when_some(errors.port, |field, error| field.error(error)),
-            )
+            .when(!self.uses_dns(), |form| {
+                form.child(
+                    field("Port", "connection-port", &self.port)
+                        .when_some(errors.port, |field, error| field.error(error)),
+                )
+            })
             .child(
                 field("User", "connection-user", &self.user)
                     .col_span(2)
@@ -455,6 +569,20 @@ impl ConnectionForm {
             )
             .child(field("Database", "connection-database", &self.database).col_span(2))
             .child(field("Name", "connection-name", &self.name).col_span(2))
+            .when(is_mongodb, |form| {
+                form.child(
+                    field("Options", "connection-options", &self.options)
+                        .col_span(4)
+                        .map(|field| match errors.options {
+                            Some(error) => field.error(error),
+                            None => field.description(
+                                "As in a connection string. Several servers go into the server \
+                                 field with commas between them.",
+                            ),
+                        }),
+                )
+                .child(self.render_mongodb_switches(cx))
+            })
             .child(
                 Field::new()
                     .col_span(4)
@@ -471,6 +599,60 @@ impl ConnectionForm {
                             })),
                     ),
             )
+    }
+
+    /// The servers are found through DNS.
+    fn uses_dns(&self) -> bool {
+        self.kind == DatabaseKind::MongoDb && self.srv
+    }
+
+    fn render_mongodb_switches(&self, cx: &mut Context<Self>) -> Field {
+        Field::new().col_span(4).child(
+            h_flex()
+                .gap_6()
+                .child(
+                    Checkbox::new("connection-srv")
+                        .label("Find servers through DNS (mongodb+srv)")
+                        .checked(self.srv)
+                        .on_change(cx.listener(|this, srv, _, cx| {
+                            this.srv = *srv;
+                            // As in an address that starts with `mongodb+srv`.
+                            this.tls |= *srv;
+                            this.forget_test(cx);
+                        })),
+                )
+                .child(
+                    Checkbox::new("connection-tls")
+                        .label("Use TLS")
+                        .checked(self.tls)
+                        .on_change(cx.listener(|this, tls, _, cx| {
+                            this.tls = *tls;
+                            this.forget_test(cx);
+                        })),
+                ),
+        )
+    }
+
+    /// Only for a new connection. Another database would be another connection.
+    fn render_kinds(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let kinds: Vec<_> = self.connections.read(cx).kinds().collect();
+        if self.saved.is_some() || kinds.len() < 2 {
+            return None;
+        }
+        let chosen = kinds.iter().position(|kind| *kind == self.kind);
+        let radios = kinds.iter().enumerate().map(|(index, kind)| {
+            Radio::new(("connection-kind", index)).label(SharedString::from(kind.name()))
+        });
+        Some(
+            RadioGroup::horizontal("connection-kinds")
+                .selected_index(chosen)
+                .children(radios)
+                .on_change(cx.listener(move |this, index: &usize, window, cx| {
+                    if let Some(kind) = kinds.get(*index) {
+                        this.choose_kind(*kind, window, cx);
+                    }
+                })),
+        )
     }
 
     fn render_pasted(&self) -> Option<impl IntoElement + use<>> {
@@ -524,8 +706,12 @@ async fn answer((_session, request, mut events): Opened) -> Result<(), DriverErr
 }
 
 /// A title, and a message that says what to try.
-fn describe(error: &DriverError) -> (&'static str, SharedString) {
+fn describe(kind: DatabaseKind, error: &DriverError) -> (&'static str, SharedString) {
     let advice = match error.kind {
+        ErrorKind::Connect | ErrorKind::Authentication if kind == DatabaseKind::MongoDb => {
+            // The driver knows more about the reason and says it already.
+            ""
+        }
         ErrorKind::Connect => " Check the server name, the port and your network.",
         ErrorKind::Authentication => " Check the user name, the password and the database.",
         ErrorKind::Certificate => " If you know this server, turn on “Trust server certificate”.",
@@ -541,7 +727,7 @@ impl Render for ConnectionForm {
             .pt_2()
             .gap_4()
             .child(
-                h_flex().child(
+                h_flex().gap_4().children(self.render_kinds(cx)).child(
                     Button::new("paste-connection-string")
                         .outline()
                         .small()

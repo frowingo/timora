@@ -20,8 +20,8 @@ use gpui_kit::{
     px, relative,
 };
 use timora_core::{
-    Answer, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest, Reach,
-    RequestHandle, ServerMessage, Session,
+    Answer, DatabaseKind, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryLanguage,
+    QueryRequest, Reach, RequestHandle, ServerMessage, Session,
 };
 
 use super::{
@@ -103,8 +103,10 @@ enum Replaced {
 
 impl Replaced {
     /// For when there is no new session.
-    fn gone(self) -> &'static str {
+    fn gone(self, kind: Kind) -> &'static str {
         match self {
+            // There a session has nothing of its own.
+            _ if kind == Kind::MongoDb => "The last connection was lost.",
             Self::Lost => {
                 "The last session was lost. Its temporary tables and open transactions are gone."
             }
@@ -115,8 +117,9 @@ impl Replaced {
         }
     }
 
-    fn replaced(self) -> &'static str {
+    fn replaced(self, kind: Kind) -> &'static str {
         match self {
+            _ if kind == Kind::MongoDb => "The connection was lost and opened again.",
             Self::Lost => {
                 "The connection was lost and opened again. Temporary tables and open transactions \
                  are gone."
@@ -166,8 +169,10 @@ impl QueryTab {
             this.export_all(what.clone(), window, cx);
         });
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
-        let kind = Kind::default();
-        let highlighting = highlight::factory(kind, connections.read(cx).highlighter());
+        let highlighting = {
+            let connections = connections.read(cx);
+            highlight::factory(Kind::default(), connections.highlighter(QueryLanguage::Sql))
+        };
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .line_number(true)
@@ -202,7 +207,31 @@ impl QueryTab {
         };
         // The other tab may still use details from before a change.
         tab.adopt_details(cx);
+        tab.set_kind(tab.query_kind(), cx);
         tab
+    }
+
+    /// Shows this query on this connection and runs it.
+    pub fn start(
+        &mut self,
+        target: Target,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_connection();
+        self.target = Some(target);
+        self.set_text(text, window, cx);
+        self.set_kind(self.query_kind(), cx);
+        self.run(window, cx);
+    }
+
+    /// Only for a tab where nothing runs.
+    pub(super) fn leave_connection(&mut self) {
+        self.link = None;
+        self.sent = None;
+        self.target = None;
+        self.databases.clear();
     }
 
     pub fn number(&self) -> usize {
@@ -265,9 +294,10 @@ impl QueryTab {
         if self.is_running() || self.link.as_ref().is_some_and(switching) {
             return;
         }
-        if self.document.kind != Kind::Sql {
+        if !self.document.kind.is_query() {
             self.notice = Some(Notice::Hint(
-                "Only SQL can run. If this is a query, change its type at the top right.".into(),
+                "Only a query can run. If this is a query, change its type at the top right."
+                    .into(),
             ));
             cx.notify();
             return;
@@ -313,11 +343,10 @@ impl QueryTab {
     }
 
     fn sending(&self, text: String) -> Sent {
-        let database = self
-            .target
-            .as_ref()
-            .and_then(|target| target.database.as_ref());
+        let target = self.target.as_ref();
+        let database = target.and_then(|target| target.database.as_ref());
         Sent {
+            kind: target.map_or(DatabaseKind::SqlServer, |target| target.connection.kind),
             text,
             database: database.map(ToString::to_string),
         }
@@ -340,7 +369,7 @@ impl QueryTab {
             // The server has not seen the query, so there is nothing to wait for.
             _ => {
                 if let Some(replaced) = self.link.take().and_then(|link| link.replaces) {
-                    self.notice = Some(Notice::Reset(replaced.gone()));
+                    self.notice = Some(Notice::Reset(replaced.gone(self.query_kind())));
                 }
                 self.adopt_details(cx);
                 self.finish(Err(DriverError::cancelled()), cx);
@@ -452,6 +481,7 @@ impl QueryTab {
         });
         self.databases.clear();
         self.notice = None;
+        self.set_kind(self.document.kind, cx);
         // Now rather than at the first run, to offer the databases.
         self.connect(None, window, cx);
     }
@@ -599,7 +629,8 @@ impl QueryTab {
                         link.reach = reach;
                     }
                     if let Some(replaced) = link.replaces {
-                        self.notice = Some(Notice::Reset(replaced.replaced()));
+                        let kind = self.query_kind();
+                        self.notice = Some(Notice::Reset(replaced.replaced(kind)));
                     }
                     if let Some(run) = &self.run {
                         self.sent = Some(self.sending(run.text.clone()));
@@ -728,7 +759,8 @@ impl QueryTab {
         }
         // This takes the place of the notice about the lost session.
         if let Some(replaced) = replaces {
-            problem.message = format!("{} {}", problem.message, replaced.gone()).into();
+            problem.message =
+                format!("{} {}", problem.message, replaced.gone(self.query_kind())).into();
         }
         self.notice = Some(Notice::Problem(problem));
         self.adopt_details(cx);
@@ -742,6 +774,7 @@ impl QueryTab {
     /// is on another server, and the user should start it.
     fn replace_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.changed(cx).is_some();
+        let has_state = self.query_kind() != Kind::MongoDb;
         let Some(link) = self.link.take() else {
             return;
         };
@@ -751,10 +784,15 @@ impl QueryTab {
         self.fail_export(DriverError::connection_lost(), cx);
         if changed {
             self.adopt_details(cx);
-            self.notice = Some(Notice::Reset(
-                "The connection was lost. Temporary tables and open transactions are gone. The \
-                 next run uses the new details of the connection.",
-            ));
+            self.notice = Some(Notice::Reset(match has_state {
+                true => {
+                    "The connection was lost. Temporary tables and open transactions are gone. The \
+                     next run uses the new details of the connection."
+                }
+                false => {
+                    "The connection was lost. The next run uses the new details of the connection."
+                }
+            }));
             return;
         }
         // A server that ends every session must not be asked for ever.
@@ -765,10 +803,13 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        self.notice = Some(Notice::Reset(
-            "The connection was lost. Temporary tables and open transactions are gone. \
-             Connecting again.",
-        ));
+        self.notice = Some(Notice::Reset(match has_state {
+            true => {
+                "The connection was lost. Temporary tables and open transactions are gone. \
+                 Connecting again."
+            }
+            false => "The connection was lost. Connecting again.",
+        }));
         self.connect(Some(Replaced::Lost), window, cx);
     }
 
@@ -828,7 +869,11 @@ impl QueryTab {
 
     fn render_database_menu(&self, target: &Target, cx: &mut Context<Self>) -> impl IntoElement {
         let label = target.database.clone();
-        let label = label.unwrap_or_else(|| "Default database".into());
+        let label = label.unwrap_or_else(|| match self.query_kind() {
+            // Nothing runs without one there.
+            Kind::MongoDb => "Choose database".into(),
+            _ => "Default database".into(),
+        });
         let busy = |link: &Link| link.switching.is_some() || !link.connected;
         let tab = cx.weak_entity();
         picker("choose-database", "Database", label)
@@ -842,14 +887,15 @@ impl QueryTab {
     /// Stays until the tab reconnects, because it says where the query runs.
     fn render_changed(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let id = self.changed(cx)?.id;
-        let SavedConnection {
-            host, port, user, ..
-        } = &self.target.as_ref()?.connection;
+        let place = self.target.as_ref()?.connection.place();
         let title = "Old details in use";
-        let message = format!(
-            "This connection was changed, but this tab still runs on {host}:{port} as {user}. \
-             Reconnecting ends its session, with its temporary tables and open transactions."
-        );
+        let mut message =
+            format!("This connection was changed, but this tab still runs on {place}.");
+        if self.query_kind() != Kind::MongoDb {
+            message.push_str(
+                " Reconnecting ends its session, with its temporary tables and open transactions.",
+            );
+        }
         Some(
             div()
                 .id("connection-changed")
@@ -1017,7 +1063,7 @@ impl Render for QueryTab {
                 cx.listener(|this, _: &Paste, window, cx| this.before_paste(window, cx)),
             )
             .child(editor);
-        let is_query = self.document.kind == Kind::Sql;
+        let is_query = self.document.kind.is_query();
         let toolbar = h_flex()
             .h_9()
             .px_2()

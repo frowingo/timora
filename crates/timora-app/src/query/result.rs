@@ -1,7 +1,9 @@
 //! One result of a query, shown as a table.
 
 use std::{
+    collections::HashSet,
     fmt::{self, Write},
+    ops::Range,
     sync::Arc,
 };
 
@@ -16,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use timora_core::{Document, Row, Value};
+use timora_core::{Document, Row, RowCount, Value};
 
 use super::output::copy_menu;
 
@@ -25,6 +27,30 @@ const CELL_LIMIT: usize = 300;
 
 /// The rows that decide how wide a column starts.
 const MEASURED_ROWS: usize = 50;
+
+/// The most fields of documents that get a column. Some collections use data as
+/// names, and then every document has other fields.
+pub const FIELD_LIMIT: usize = 500;
+
+/// What a result consists of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Items {
+    Rows,
+    Documents,
+}
+
+impl Items {
+    /// `1 row`, `2,000 documents`.
+    pub fn count(self, number: usize) -> String {
+        let name = match (self, number) {
+            (Self::Rows, 1) => "row",
+            (Self::Rows, _) => "rows",
+            (Self::Documents, 1) => "document",
+            (Self::Documents, _) => "documents",
+        };
+        format!("{} {name}", RowCount::Exact(number as u64))
+    }
+}
 
 pub struct ResultTable {
     columns: Vec<Column>,
@@ -36,6 +62,24 @@ pub struct ResultTable {
     /// The columns whose cells are on the right, so that digits line up. The
     /// names of all columns are on the left.
     numeric: Vec<bool>,
+    /// Only for documents. Each is a row with one value, and its fields are the
+    /// columns.
+    fields: Option<Fields>,
+}
+
+#[derive(Default)]
+struct Fields {
+    /// The same names as those of the columns.
+    known: HashSet<String>,
+    /// There are more than get a column.
+    left_out: bool,
+}
+
+/// What a cell is about.
+enum Cell<'a> {
+    Value(&'a Value),
+    /// The document does not have this field.
+    Missing,
 }
 
 impl ResultTable {
@@ -51,17 +95,33 @@ impl ResultTable {
             numeric: vec![false; names.len()],
             names,
             rows: Vec::new(),
+            fields: None,
         }
     }
 
-    /// Documents are shown as text in a single column.
+    /// Documents have a column for each field. More are added as documents with
+    /// other fields arrive.
     pub fn documents() -> Self {
         Self {
-            columns: vec![Column::new("document", "Document").width(px(600.))],
-            names: vec!["Document".into()],
-            numeric: vec![false],
-            rows: Vec::new(),
+            fields: Some(Fields::default()),
+            ..Self::new(Vec::new())
         }
+    }
+
+    pub fn items(&self) -> Items {
+        match self.fields {
+            Some(_) => Items::Documents,
+            None => Items::Rows,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Some fields have no column.
+    pub fn leaves_out_fields(&self) -> bool {
+        self.fields.as_ref().is_some_and(|fields| fields.left_out)
     }
 
     /// Adds rows. Returns whether the columns changed, which is only possible
@@ -70,17 +130,36 @@ impl ResultTable {
         let first = self.rows.is_empty() && !rows.is_empty();
         self.rows.extend(rows.into_iter().map(Arc::new));
         if first {
-            self.fit_columns();
+            self.fit_columns(0..self.columns.len(), 0);
         }
         first
     }
 
     pub fn add_documents(&mut self, documents: Vec<Document>) -> bool {
+        let (first_column, first_row) = (self.columns.len(), self.rows.len());
+        let fields = self.fields.get_or_insert_default();
+        let names = documents.iter().flat_map(|document| &document.fields);
+        for (name, _) in names {
+            if fields.known.contains(name) {
+                continue;
+            }
+            if self.columns.len() == FIELD_LIMIT {
+                fields.left_out = true;
+                break;
+            }
+            fields.known.insert(name.clone());
+            let column = Column::new(self.columns.len().to_string(), one_line(name));
+            self.columns.push(column.width(width(name.chars().count())));
+            self.names.push(name.clone());
+            self.numeric.push(false);
+        }
         let rows = documents
             .into_iter()
             .map(|document| Arc::new(vec![Value::Document(document)]));
         self.rows.extend(rows);
-        false
+        let added = first_column..self.columns.len();
+        self.fit_columns(added.clone(), first_row);
+        !added.is_empty()
     }
 
     /// All of it, or only some rows or columns.
@@ -90,6 +169,8 @@ impl ResultTable {
         Part {
             names: names.map(|(_, name)| name.clone()).collect(),
             first_column: columns.unwrap_or(0),
+            only_column: columns.is_some(),
+            items: self.items(),
             rows: match rows {
                 None => self.rows.clone(),
                 Some(rows) => {
@@ -100,23 +181,57 @@ impl ResultTable {
         }
     }
 
-    fn fit_columns(&mut self) {
-        let columns = self.columns.iter_mut().zip(&mut self.numeric);
-        for (index, (column, numeric)) in columns.enumerate() {
-            let values = self.rows.iter().take(MEASURED_ROWS);
-            let values = values.filter_map(|row| row.get(index));
+    /// Decides about some columns by the rows from `first` on.
+    fn fit_columns(&mut self, columns: Range<usize>, first: usize) {
+        for index in columns {
+            let rows = first..self.rows.len().min(first + MEASURED_ROWS);
+            let values = rows.filter_map(|row| match self.cell(row, index)? {
+                Cell::Value(value) => Some(value),
+                Cell::Missing => None,
+            });
             let longest = values.clone().map(|value| cell(value).chars().count());
             let longest = longest.max().unwrap_or_default();
-            *numeric = values
-                .clone()
-                .find(|value| **value != Value::Null)
-                .is_some_and(is_number);
-            *column = column.clone().width(column.width.max(width(longest)));
+            let mut values = values.filter(|value| **value != Value::Null);
+            let numeric = values.next().is_some_and(is_number);
+            if let Some(known) = self.numeric.get_mut(index) {
+                *known = numeric;
+            }
+            if let Some(column) = self.columns.get_mut(index) {
+                *column = column.clone().width(column.width.max(width(longest)));
+            }
         }
     }
 
-    fn value(&self, row: usize, column: usize) -> Option<&Value> {
-        self.rows.get(row)?.get(column)
+    fn cell(&self, row: usize, column: usize) -> Option<Cell<'_>> {
+        let row = self.rows.get(row)?;
+        if self.fields.is_none() {
+            return row.get(column).map(Cell::Value);
+        }
+        let name = self.names.get(column)?;
+        Some(field(row, name).map_or(Cell::Missing, Cell::Value))
+    }
+
+    /// The start of a value. Nothing for a field that is missing.
+    fn cell_start(&self, row: usize, column: usize) -> Option<String> {
+        match self.cell(row, column)? {
+            Cell::Missing => None,
+            Cell::Value(Value::Null) if self.fields.is_some() => Some("null".into()),
+            Cell::Value(value) => Some(cell(value)),
+        }
+    }
+}
+
+fn field<'a>(row: &'a Row, name: &str) -> Option<&'a Value> {
+    let mut fields = document(row)?.fields.iter();
+    fields
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| value)
+}
+
+fn document(row: &Row) -> Option<&Document> {
+    match row.first() {
+        Some(Value::Document(document)) => Some(document),
+        _ => None,
     }
 }
 
@@ -133,6 +248,8 @@ pub fn column_names(columns: Vec<timora_core::Column>) -> Vec<String> {
 pub struct Part {
     pub names: Vec<String>,
     first_column: usize,
+    only_column: bool,
+    pub items: Items,
     rows: Vec<Arc<Row>>,
 }
 
@@ -141,7 +258,12 @@ impl Part {
         self.rows.len()
     }
 
-    /// The values of each row, one for each name.
+    /// How many rows or documents there are, in words.
+    pub fn count(&self) -> String {
+        self.items.count(self.len())
+    }
+
+    /// The values of each row of a table, one for each name.
     pub fn rows(&self) -> impl Iterator<Item = &[Value]> {
         let columns = self.first_column..self.first_column + self.names.len();
         self.rows
@@ -149,24 +271,76 @@ impl Part {
             .map(move |row| row.get(columns.clone()).unwrap_or_default())
     }
 
+    /// Whole documents. There are none in a table.
+    pub fn documents(&self) -> impl Iterator<Item = &Document> {
+        self.rows.iter().filter_map(|row| document(row))
+    }
+
+    /// The text of the cells of each row.
+    fn texts(&self) -> impl Iterator<Item = Vec<String>> {
+        let columns = self.first_column..self.first_column + self.names.len();
+        self.rows.iter().map(move |row| match self.items {
+            Items::Rows => {
+                let cells = row.get(columns.clone()).unwrap_or_default();
+                cells.iter().map(full).collect()
+            }
+            Items::Documents => {
+                let cells = self.names.iter().map(|name| field(row, name));
+                cells
+                    .map(|value| value.map(full).unwrap_or_default())
+                    .collect()
+            }
+        })
+    }
+
+    /// One document, or the value of one of its fields, as it is. Several are a
+    /// list. In Extended JSON, which keeps every type.
+    pub fn to_json(&self) -> String {
+        let name = self.names.first().filter(|_| self.only_column);
+        let values = self.rows.iter().filter_map(|row| match name {
+            Some(name) => field(row, name),
+            None => row.first(),
+        });
+        let mut values = values.map(Value::to_pretty_json);
+        if self.len() == 1 {
+            return values.next().unwrap_or_default();
+        }
+        json_list(values)
+    }
+
     /// The cells as text that a spreadsheet splits into cells again. A single
     /// value is left exactly as it is.
     pub fn to_clipboard(&self, with_names: bool) -> String {
         let mut text = String::new();
         if self.len() == 1 && self.names.len() == 1 && !with_names {
-            let value = self.rows().next().and_then(<[Value]>::first);
-            return value.map(full).unwrap_or_default();
+            let cells = self
+                .texts()
+                .next()
+                .and_then(|cells| cells.into_iter().next());
+            return cells.unwrap_or_default();
         }
         if with_names {
             add_line(&mut text, self.names.iter().cloned());
         }
-        for row in self.rows() {
-            add_line(&mut text, row.iter().map(full));
+        for cells in self.texts() {
+            add_line(&mut text, cells.into_iter());
         }
         // Some programs add an empty row for the last line break.
         text.pop();
         text
     }
+}
+
+/// Puts values that are JSON on several lines into a list.
+pub fn json_list(values: impl Iterator<Item = String>) -> String {
+    let mut list = String::from("[");
+    for (index, value) in values.enumerate() {
+        list.push_str(if index > 0 { ",\n  " } else { "\n  " });
+        // Line breaks of the data are written as `\n`, so these are all ours.
+        list.push_str(&value.replace('\n', "\n  "));
+    }
+    list.push_str(if list.len() > 1 { "\n]" } else { "]" });
+    list
 }
 
 fn add_line(text: &mut String, cells: impl Iterator<Item = String>) {
@@ -186,12 +360,17 @@ pub fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-/// The whole value as text. NULL is empty.
+/// The whole value as text. NULL is empty. What is inside of a document or a list
+/// is Extended JSON, because only that keeps the types.
 pub fn full(value: &Value) -> String {
     let mut text = String::new();
-    if *value != Value::Null {
+    match value {
+        Value::Null => {}
+        Value::Array(_) | Value::Document(_) => text = value.to_json(),
         // Writing to a string cannot fail.
-        let _ = write_value(&mut text, value, false);
+        _ => {
+            let _ = write_value(&mut text, value, false);
+        }
     }
     text
 }
@@ -226,25 +405,25 @@ impl TableDelegate for ResultTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let value = self.value(row, column);
+        let is_null = matches!(self.cell(row, column), Some(Cell::Value(Value::Null)));
         let numeric = self.numeric.get(column) == Some(&true);
         div()
             .w_full()
             .truncate()
             .when(numeric, |this| this.text_right())
             // Text can be "NULL" too, so the difference has to be visible.
-            .when(value == Some(&Value::Null), |this| {
+            .when(is_null, |this| {
                 this.italic().text_color(cx.theme().muted_foreground)
             })
-            .children(value.map(cell))
+            .children(self.cell_start(row, column))
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        self.value(row, column).map(|value| cell(value).into())
+        self.cell_start(row, column).map(SharedString::from)
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
-        self.value(row, column).map(cell).unwrap_or_default()
+        self.cell_start(row, column).unwrap_or_default()
     }
 
     fn context_menu(
@@ -254,7 +433,7 @@ impl TableDelegate for ResultTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        copy_menu(menu)
+        copy_menu(menu, self.items())
     }
 
     fn render_empty(
@@ -266,7 +445,10 @@ impl TableDelegate for ResultTable {
             .size_full()
             .justify_center()
             .text_color(cx.theme().muted_foreground)
-            .child("No rows")
+            .child(match self.items() {
+                Items::Rows => "No rows",
+                Items::Documents => "No documents",
+            })
     }
 }
 
@@ -316,7 +498,7 @@ fn write_value(out: &mut impl Write, value: &Value, nested: bool) -> fmt::Result
             write!(out, "{value:e}")
         }
         Value::Float(value) => write!(out, "{value}"),
-        Value::Decimal(text) => out.write_str(text),
+        Value::Decimal(text) | Value::Other { text, .. } => out.write_str(text),
         Value::Text(text) | Value::DateTime(text) | Value::Id(text) if nested => {
             write!(out, "{text:?}")
         }
@@ -377,6 +559,49 @@ mod tests {
         assert_eq!(
             copy(&[1, 2], None, true),
             "id\t\"a\tb\"\n\t\"say \"\"hi\"\"\nçığ\"\n3\t"
+        );
+    }
+
+    #[test]
+    fn documents_have_a_column_for_each_field() {
+        let document = |fields: &[(&str, Value)]| Document {
+            fields: fields
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        };
+        let mut table = ResultTable::documents();
+        assert!(table.add_documents(vec![document(&[("_id", Value::Int(1))])]));
+        assert!(!table.add_documents(vec![document(&[("_id", Value::Int(2))])]));
+        let inner = document(&[("n", Value::Int(i64::MAX)), ("t", Value::Null)]);
+        assert!(table.add_documents(vec![document(&[
+            ("name", Value::Text("a".into())),
+            ("in", Value::Document(inner)),
+            ("_id", Value::Null),
+        ])]));
+
+        assert_eq!(table.names, ["_id", "name", "in"]);
+        assert_eq!(table.numeric, [true, false, false]);
+        let start = |row, column| table.cell_start(row, column);
+        assert_eq!(start(0, 0).as_deref(), Some("1"));
+        assert_eq!(start(0, 1), None, "the field is missing");
+        assert_eq!(start(2, 0).as_deref(), Some("null"));
+        assert_eq!(
+            start(2, 2).as_deref(),
+            Some("{\"n\": 9223372036854775807, \"t\": null}")
+        );
+
+        let long = "{\"n\": {\"$numberLong\": \"9223372036854775807\"}, \"t\": null}";
+        assert_eq!(table.part(Some(&[2]), Some(2)).to_clipboard(false), long);
+        assert_eq!(
+            table.part(Some(&[0, 2]), None).to_clipboard(true),
+            format!("_id\tname\tin\n1\t\t\n\ta\t{}", quoted(long))
+        );
+        assert_eq!(table.part(Some(&[2]), Some(1)).to_json(), "\"a\"");
+        assert_eq!(table.part(Some(&[1]), None).to_json(), "{\n  \"_id\": 2\n}");
+        assert_eq!(
+            table.part(Some(&[0, 1]), None).to_json(),
+            "[\n  {\n    \"_id\": 1\n  },\n  {\n    \"_id\": 2\n  }\n]"
         );
     }
 
