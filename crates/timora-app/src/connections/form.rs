@@ -24,7 +24,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{Answer, ConnectionOptions, DriverError, ErrorKind, EventKind};
 
 use super::{ConnectionId, Connections, Opened, Problem, SavedConnection};
@@ -84,10 +84,18 @@ struct ConnectionForm {
     trust_server_certificate: bool,
     /// Set by the first Test or Save, so an untouched form shows no errors.
     checked: bool,
+    /// What came of a pasted connection string.
+    pasted: Option<Pasted>,
     test: Test,
     saving: bool,
     save_error: Option<SharedString>,
     _changes: Vec<Subscription>,
+}
+
+/// Says what a pasted connection string did, without repeating any of it.
+enum Pasted {
+    Filled(Vec<String>),
+    Refused(SharedString),
 }
 
 /// The last connection test. Replacing one that runs cancels it.
@@ -154,6 +162,18 @@ impl ConnectionForm {
                 .masked(true)
                 .placeholder(unchanged)
         });
+        // A connection string is of no use as the name of a server.
+        let paste = cx.subscribe_in(&host, window, |this, host, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = host.read(cx).value();
+                if text.contains(';') && this.fill_from(&text, window, cx) {
+                    // Whatever is left of it can contain the password.
+                    if matches!(this.pasted, Some(Pasted::Refused(_))) {
+                        host.update(cx, |host, cx| host.set_value("", window, cx));
+                    }
+                }
+            }
+        });
         let changes = [&host, &port, &user, &password, &database]
             .map(|input| {
                 cx.subscribe(input, |this: &mut Self, _, event, cx| {
@@ -162,7 +182,9 @@ impl ConnectionForm {
                     }
                 })
             })
-            .into();
+            .into_iter()
+            .chain([paste])
+            .collect();
         Self {
             connections,
             dialog: None,
@@ -177,11 +199,62 @@ impl ConnectionForm {
                 .is_some_and(|saved| saved.trust_server_certificate),
             saved,
             checked: false,
+            pasted: None,
             test: Test::None,
             saving: false,
             save_error: None,
             _changes: changes,
         }
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        if !text.is_some_and(|text| self.fill_from(&text, window, cx)) {
+            let text = "There is no connection string to paste. Copy one first. It starts like \
+                        this: Server=…;Database=…";
+            self.pasted = Some(Pasted::Refused(text.into()));
+            cx.notify();
+        }
+    }
+
+    /// Fills the fields from a connection string and keeps nothing else of it.
+    /// Says whether the text was one.
+    fn fill_from(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let connections = self.connections.read(cx);
+        let default_port = connections.kind().default_port();
+        let Some(read) = connections.connection_string(text) else {
+            return false;
+        };
+        self.forget_test(cx);
+        self.save_error = None;
+        let read = match read {
+            Ok(read) => read,
+            Err(problem) => {
+                self.pasted = Some(Pasted::Refused(problem.into()));
+                return true;
+            }
+        };
+        let port = read.port.or(default_port);
+        let port = port.map(|port| port.to_string()).unwrap_or_default();
+        for (input, value) in [
+            (&self.host, read.host),
+            (&self.port, port),
+            (&self.user, read.user.unwrap_or_default()),
+            (&self.database, read.database.unwrap_or_default()),
+        ] {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.trust_server_certificate = read.trust_server_certificate;
+        match read.password {
+            Some(password) => self.password.update(cx, |input, cx| {
+                input.set_value(password.expose_secret().to_owned(), window, cx);
+            }),
+            None => self
+                .password
+                .update(cx, |input, cx| input.focus(window, cx)),
+        }
+        self.pasted = Some(Pasted::Filled(read.notes));
+        true
     }
 
     /// Cancels the test or removes its result, which no longer fits the form.
@@ -192,23 +265,29 @@ impl ConnectionForm {
 
     fn entry(&self, cx: &Context<Self>) -> Result<Entry, FieldErrors> {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let host = text(&self.host);
-        let port = text(&self.port)
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0);
+        let typed = text(&self.host);
+        let (host, port_of_host) = match typed.is_empty() {
+            true => (Err("Enter a server."), None),
+            false => match self.connections.read(cx).server(&typed) {
+                Ok((host, port)) => (Ok(host), port),
+                Err(problem) => (Err(problem), None),
+            },
+        };
+        let port = port_of_host.or_else(|| {
+            let port = text(&self.port).parse::<u16>().ok();
+            port.filter(|port| *port > 0)
+        });
         let user = text(&self.user);
         // Spaces can be part of a password.
         let password = self.password.read(cx).value();
 
         let errors = FieldErrors {
-            host: host.is_empty().then_some("Enter a server."),
+            host: host.as_ref().err().copied(),
             port: port.is_none().then_some("Enter 1 to 65535."),
             user: user.is_empty().then_some("Enter a user name."),
             password: (password.is_empty() && self.saved.is_none()).then_some("Enter a password."),
         };
-        let (None, Some(port), None, None) = (errors.host, port, errors.user, errors.password)
-        else {
+        let (Ok(host), Some(port), None, None) = (host, port, errors.user, errors.password) else {
             return Err(errors);
         };
         Ok(Entry {
@@ -232,19 +311,27 @@ impl ConnectionForm {
     }
 
     /// The entry, or `None` after showing what is missing.
-    fn check(&mut self, cx: &mut Context<Self>) -> Option<Entry> {
+    fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entry> {
         self.checked = true;
         self.save_error = None;
         cx.notify();
-        self.entry(cx).ok()
+        let entry = self.entry(cx).ok()?;
+        // Shows what `tcp:host,port` was understood as.
+        let SavedConnection { host, port, .. } = &entry.connection;
+        for (input, value) in [(&self.host, host), (&self.port, &port.to_string())] {
+            if input.read(cx).value() != value.as_str() {
+                input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
+            }
+        }
+        Some(entry)
     }
 
-    fn start_test(&mut self, cx: &mut Context<Self>) {
+    fn start_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.test = Test::None;
         let Some(Entry {
             connection,
             password,
-        }) = self.check(cx)
+        }) = self.check(window, cx)
         else {
             return;
         };
@@ -287,7 +374,7 @@ impl ConnectionForm {
         let Some(Entry {
             connection,
             password,
-        }) = self.check(cx)
+        }) = self.check(window, cx)
         else {
             return;
         };
@@ -386,6 +473,29 @@ impl ConnectionForm {
             )
     }
 
+    fn render_pasted(&self) -> Option<impl IntoElement + use<>> {
+        let (alert, title, text) = match self.pasted.as_ref()? {
+            Pasted::Filled(notes) if notes.is_empty() => return None,
+            Pasted::Filled(notes) => {
+                let text = SharedString::from(notes.join(" "));
+                let title = "Not everything was taken over";
+                (Alert::warning("alert", text.clone()), title, text)
+            }
+            Pasted::Refused(text) => {
+                let title = "Couldn’t use the connection string";
+                (Alert::error("alert", text.clone()), title, text.clone())
+            }
+        };
+        Some(
+            div()
+                .id("connection-string")
+                .role(Role::Group)
+                .aria_label(format!("{title}. {text}"))
+                .test_support()
+                .child(alert.title(title)),
+        )
+    }
+
     /// A title and a message for what went wrong last.
     fn error(&self) -> Option<(&'static str, SharedString)> {
         if let Some(error) = &self.save_error {
@@ -405,7 +515,7 @@ async fn answer((_session, request, mut events): Opened) -> Result<(), DriverErr
             && let EventKind::Finished(result) = event.kind
         {
             return match result? {
-                Answer::Connected => Ok(()),
+                Answer::Connected(_) => Ok(()),
                 _ => Err(DriverError::connection_lost()),
             };
         }
@@ -417,7 +527,7 @@ async fn answer((_session, request, mut events): Opened) -> Result<(), DriverErr
 fn describe(error: &DriverError) -> (&'static str, SharedString) {
     let advice = match error.kind {
         ErrorKind::Connect => " Check the server name, the port and your network.",
-        ErrorKind::Authentication => " Check the user name and password.",
+        ErrorKind::Authentication => " Check the user name, the password and the database.",
         ErrorKind::Certificate => " If you know this server, turn on “Trust server certificate”.",
         _ => "",
     };
@@ -427,7 +537,20 @@ fn describe(error: &DriverError) -> (&'static str, SharedString) {
 
 impl Render for ConnectionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_fields(cx)
+        v_flex()
+            .pt_2()
+            .gap_4()
+            .child(
+                h_flex().child(
+                    Button::new("paste-connection-string")
+                        .outline()
+                        .small()
+                        .label("Paste Connection String")
+                        .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
+                ),
+            )
+            .children(self.render_pasted())
+            .child(self.render_fields(cx))
     }
 }
 
@@ -480,8 +603,8 @@ impl Footer {
             } else {
                 Button::new("test-connection")
                     .label("Test")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.form.update(cx, |form, cx| form.start_test(cx));
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.form.update(cx, |form, cx| form.start_test(window, cx));
                     }))
             })
             .child(

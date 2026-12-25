@@ -2,11 +2,35 @@
 
 use timora_core::{DriverError, ErrorKind, Row, RowCount, Scope, Table, TableRowCount, Value};
 
-/// Databases that are online and that this user may open.
-pub(super) const DATABASES: &str = "SELECT name FROM sys.databases \
-    WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name";
+/// The database that knows the others.
+pub(super) const MASTER: &str = "master";
 
-pub(super) const CURRENT_DATABASE: &str = "SELECT DB_NAME()";
+/// The current database and what kind of server this is.
+pub(super) const ABOUT_CONNECTION: &str =
+    "SELECT DB_NAME(), CAST(SERVERPROPERTY('EngineEdition') AS int)";
+
+/// Databases that are online and that this user may open.
+///
+/// With `one_database` the server cannot say what the user may do in another
+/// one, and a paused one starts when it is opened. So it is all of them. Other
+/// databases than `master` do not know them all, and name only themselves.
+pub(super) fn databases(one_database: bool) -> &'static str {
+    match one_database {
+        false => {
+            "SELECT name FROM sys.databases \
+             WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name"
+        }
+        true => {
+            "SELECT name FROM sys.databases \
+             WHERE DB_NAME() = N'master' OR name = DB_NAME() ORDER BY name"
+        }
+    }
+}
+
+/// Leads to the views of a database from any other.
+pub(super) fn path(database: &str) -> String {
+    format!("{}.", identifier(database))
+}
 
 pub(super) fn use_database(name: &str) -> String {
     format!("USE {}", identifier(name))
@@ -14,35 +38,32 @@ pub(super) fn use_database(name: &str) -> String {
 
 /// Leaves out the schemas every database has and hardly anyone uses: those of
 /// the fixed roles (from id 16384), the system's, and an empty `guest`.
-pub(super) fn schemas(database: &str) -> String {
-    let database = identifier(database);
+pub(super) fn schemas(path: &str) -> String {
     format!(
-        "SELECT s.name FROM {database}.sys.schemas s \
+        "SELECT s.name FROM {path}sys.schemas s \
          WHERE s.schema_id < 16384 AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA') \
          AND (s.name <> 'guest' OR EXISTS \
-         (SELECT 1 FROM {database}.sys.tables t WHERE t.schema_id = s.schema_id)) \
+         (SELECT 1 FROM {path}sys.tables t WHERE t.schema_id = s.schema_id)) \
          ORDER BY s.name"
     )
 }
 
-pub(super) fn tables(scope: &Scope) -> String {
-    let database = identifier(&scope.database);
+pub(super) fn tables(path: &str, scope: &Scope) -> String {
     format!(
-        "SELECT s.name, t.name FROM {database}.sys.tables t \
-         JOIN {database}.sys.schemas s ON s.schema_id = t.schema_id \
+        "SELECT s.name, t.name FROM {path}sys.tables t \
+         JOIN {path}sys.schemas s ON s.schema_id = t.schema_id \
          WHERE t.is_ms_shipped = 0{} ORDER BY s.name, t.name",
         in_schema(scope)
     )
 }
 
-pub(super) fn row_counts(scope: &Scope) -> String {
-    let database = identifier(&scope.database);
+pub(super) fn row_counts(path: &str, scope: &Scope) -> String {
     // Index 0 is a table without a clustered index and 1 is the clustered
     // index. Others would count the same rows again.
     format!(
-        "SELECT s.name, t.name, SUM(p.rows) FROM {database}.sys.tables t \
-         JOIN {database}.sys.schemas s ON s.schema_id = t.schema_id \
-         JOIN {database}.sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) \
+        "SELECT s.name, t.name, SUM(p.rows) FROM {path}sys.tables t \
+         JOIN {path}sys.schemas s ON s.schema_id = t.schema_id \
+         JOIN {path}sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) \
          WHERE t.is_ms_shipped = 0{} GROUP BY s.name, t.name ORDER BY s.name, t.name",
         in_schema(scope)
     )

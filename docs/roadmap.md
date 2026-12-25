@@ -9,7 +9,7 @@ simple queries without the app ever freezing.
 - [x] Main window: connections sidebar, query tabs, editor, output, status bar
 - [x] Agent memory, decisions and documentation
 - [x] CI on macOS
-- [ ] CI on Linux, so cloud agents can rely on it (added, first run pending)
+- [x] CI on Linux, so cloud agents can rely on it
 
 ## Phase 1: SQL Server, end to end
 
@@ -37,6 +37,11 @@ simple queries without the app ever freezing.
   ask, closing a tab with unsaved text does
 - [x] Save a tab to a file, and open files: SQL, JSON and other text
 - [x] Find out whether a new tab is SQL, JSON or plain text, and beautify JSON
+- [x] Azure SQL Database: a connection for each database, redirects at sign-in and
+  paused databases. Tested with a fake server only
+- [ ] Check the step above on a real Azure SQL Database
+- [x] Fill the connection form from a connection string, and accept
+  `tcp:host,port` as the server
 - [ ] Decide whether to warn about an open transaction when closing a tab or
   quitting. The driver would have to ask for `@@TRANCOUNT` after each run
 

@@ -9,8 +9,8 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{AppContext as _, Context, SharedString, Task, actions};
 use secrecy::SecretString;
 use timora_core::{
-    Capabilities, ConnectionOptions, DatabaseKind, Driver, DriverError, DriverRuntime, ErrorKind,
-    Events, Highlighter, RequestHandle, Session,
+    Answer, Capabilities, ConnectionOptions, ConnectionString, DatabaseKind, Driver, DriverError,
+    DriverRuntime, ErrorKind, EventKind, Events, Highlighter, RequestHandle, Session,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -151,6 +151,16 @@ impl Connections {
         self.driver.capabilities()
     }
 
+    /// The name and the port in what the user wrote as the server.
+    fn server(&self, text: &str) -> Result<(String, Option<u16>), &'static str> {
+        self.driver.server(text)
+    }
+
+    /// `None` if the text is not a connection string. An error never repeats it.
+    fn connection_string(&self, text: &str) -> Option<Result<ConnectionString, String>> {
+        self.driver.connection_string(text)
+    }
+
     /// Starts connecting, to see whether it works.
     pub fn test(&self, options: ConnectionOptions) -> Opened {
         self.runtime.open(Arc::clone(&self.driver), options)
@@ -199,6 +209,39 @@ impl Connections {
             };
             this.update(cx, |this, _| this.test(options))
                 .map_err(|_| Problem::from(&DriverError::connection_lost()))
+        })
+    }
+
+    /// Lists the databases on a connection to `database` that is closed after it.
+    /// For servers where the open connection sees only its own database.
+    pub fn list_from(
+        &self,
+        connection: &SavedConnection,
+        database: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<String>, Problem>> {
+        let mut connection = connection.clone();
+        connection.database = Some(database);
+        let opening = self.open(&connection, cx);
+        cx.spawn(async move |_, _| {
+            let (session, connecting, mut events) = opening.await?;
+            let listing = session.list_databases();
+            loop {
+                let event = events.recv().await.ok_or_else(DriverError::connection_lost);
+                let event = event.map_err(|error| Problem::from(&error))?;
+                let EventKind::Finished(result) = event.kind else {
+                    continue;
+                };
+                // The first failure is the reason for any later one.
+                let answer = result.map_err(|error| Problem::from(&error))?;
+                if event.request == listing.id() {
+                    drop(connecting);
+                    return match answer {
+                        Answer::Databases(names) => Ok(names),
+                        _ => Err(Problem::unexpected_answer()),
+                    };
+                }
+            }
         })
     }
 

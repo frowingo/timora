@@ -16,11 +16,11 @@ mod value;
 pub use bridge::{
     Answer, DriverRuntime, Event, EventKind, Events, RequestHandle, RequestId, Session,
 };
-pub use connection::ConnectionOptions;
+pub use connection::{ConnectionOptions, ConnectionString};
 pub use database_kind::DatabaseKind;
 pub use driver::{
-    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Scope, Table,
-    TableRowCount,
+    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Scope,
+    Table, TableRowCount,
 };
 pub use error::{DriverError, ErrorKind};
 pub use highlight::{Highlighter, LineState, TokenKind};

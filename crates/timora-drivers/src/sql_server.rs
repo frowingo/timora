@@ -1,7 +1,9 @@
 //! SQL Server, through `tiberius`.
 
+mod address;
 mod batches;
 mod catalog;
+mod connect;
 mod highlight;
 mod messages;
 mod reads;
@@ -12,24 +14,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use secrecy::ExposeSecret;
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem, error::Error};
+use tiberius::{Client, QueryItem, error::Error};
 use timora_core::{
-    Capabilities, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError, ErrorKind,
-    Highlighter, Interrupted, QueryLanguage, QueryOutput, Row, Scope, ServerMessage, Table,
-    TableRowCount,
+    Capabilities, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
+    DriverError, ErrorKind, Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row,
+    Scope, ServerMessage, Table, TableRowCount,
 };
 use tokio::{net::TcpStream, time::timeout};
-use tokio_util::{
-    compat::{Compat, TokioAsyncWriteCompatExt},
-    sync::CancellationToken,
-};
+use tokio_util::{compat::Compat, sync::CancellationToken};
 use tracing::instrument::WithSubscriber;
 
 use batches::Batch;
+use connect::Connected;
 use messages::Messages;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long the server may take to confirm that it stopped a query. Undoing a
 /// large change can take much longer. It then goes on without us.
@@ -60,68 +57,37 @@ impl Driver for SqlServer {
         Some(&highlight::TSql)
     }
 
+    fn server(&self, text: &str) -> Result<(String, Option<u16>), &'static str> {
+        address::server(text)
+    }
+
+    fn connection_string(&self, text: &str) -> Option<Result<ConnectionString, String>> {
+        address::connection_string(text)
+    }
+
     async fn connect(
         &self,
         options: &ConnectionOptions,
     ) -> Result<Box<dyn Connection>, DriverError> {
-        match timeout(CONNECT_TIMEOUT, connect(options)).await {
-            Ok(Ok((client, database))) => Ok(Box::new(SqlServerConnection {
-                client: Some(client),
-                database,
-                checks: 0,
-            })),
-            Ok(Err(error)) => Err(connect_error(error, options)),
-            Err(_) => Err(DriverError::new(
-                ErrorKind::Connect,
-                format!(
-                    "{}:{} did not answer within {} seconds.",
-                    options.host,
-                    options.port,
-                    CONNECT_TIMEOUT.as_secs()
-                ),
-            )),
-        }
+        let Connected {
+            client,
+            database,
+            one_database,
+        } = connect::connect(options).await?;
+        Ok(Box::new(SqlServerConnection {
+            client: Some(client),
+            database,
+            one_database,
+            checks: 0,
+        }))
     }
 }
 
 type SqlClient = Client<Compat<TcpStream>>;
 
-/// Connects and returns the database the server chose.
-async fn connect(options: &ConnectionOptions) -> tiberius::Result<(SqlClient, Option<String>)> {
-    messages::keep_listening();
-    let tcp = TcpStream::connect((options.host.as_str(), options.port)).await?;
-    tcp.set_nodelay(true)?;
-    let mut client = Client::connect(config(options), tcp.compat_write()).await?;
-    let answer = client.simple_query(catalog::CURRENT_DATABASE).await?;
-    let database = answer.into_row().await?.and_then(|row| text(&row, 0));
-    Ok((client, database))
-}
-
 fn text(row: &tiberius::Row, index: usize) -> Option<String> {
     let text = row.try_get::<&str, _>(index).ok().flatten()?;
     Some(text.to_owned())
-}
-
-fn config(options: &ConnectionOptions) -> Config {
-    let mut config = Config::new();
-    config.host(&options.host);
-    config.port(options.port);
-    if let Some(database) = &options.database {
-        config.database(database);
-    }
-    config.application_name("Timora");
-    config.authentication(AuthMethod::sql_server(
-        &options.user,
-        options.password.expose_secret(),
-    ));
-    config.encryption(EncryptionLevel::Required);
-    if options.trust_server_certificate {
-        config.trust_cert();
-    }
-    // The default ends every query that is silent for 30 seconds. Here the
-    // user decides how long to wait.
-    config.command_timeout(None);
-    config
 }
 
 struct SqlServerConnection {
@@ -129,6 +95,8 @@ struct SqlServerConnection {
     /// in a known state, so a failure in between closes it.
     client: Option<SqlClient>,
     database: Option<String>,
+    /// On Azure SQL Database, no statement can use another database.
+    one_database: bool,
     /// Numbers the checks after a cancelled request.
     checks: u64,
 }
@@ -143,11 +111,28 @@ impl Connection for SqlServerConnection {
         self.database.as_deref()
     }
 
+    fn reach(&self) -> Reach {
+        if !self.one_database {
+            return Reach::Server;
+        }
+        let lists_all = |name: &str| name.eq_ignore_ascii_case(catalog::MASTER);
+        Reach::Database {
+            list_from: match self.current_database() {
+                Some(current) if lists_all(current) => None,
+                _ => Some(catalog::MASTER.into()),
+            },
+        }
+    }
+
     async fn use_database(
         &mut self,
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<(), DriverError> {
+        if self.one_database {
+            // This also refuses if it is another one.
+            return self.path(name).map(|_| ());
+        }
         self.fetch(&catalog::use_database(name), cancel).await?;
         Ok(())
     }
@@ -156,7 +141,9 @@ impl Connection for SqlServerConnection {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError> {
-        let rows = self.fetch(catalog::DATABASES, cancel).await?;
+        let rows = self
+            .fetch(catalog::databases(self.one_database), cancel)
+            .await?;
         rows.into_iter().map(catalog::name).collect()
     }
 
@@ -165,7 +152,9 @@ impl Connection for SqlServerConnection {
         database: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError> {
-        let rows = self.fetch(&catalog::schemas(database), cancel).await?;
+        let path = self.path(database)?;
+        let sql = catalog::schemas(&path);
+        let rows = self.fetch(&sql, cancel).await?;
         rows.into_iter().map(catalog::name).collect()
     }
 
@@ -174,7 +163,9 @@ impl Connection for SqlServerConnection {
         scope: &Scope,
         cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError> {
-        let rows = self.fetch(&catalog::tables(scope), cancel).await?;
+        let path = self.path(&scope.database)?;
+        let sql = catalog::tables(&path, scope);
+        let rows = self.fetch(&sql, cancel).await?;
         rows.into_iter().map(catalog::table).collect()
     }
 
@@ -183,7 +174,9 @@ impl Connection for SqlServerConnection {
         scope: &Scope,
         cancel: &CancellationToken,
     ) -> Result<Vec<TableRowCount>, DriverError> {
-        let rows = self.fetch(&catalog::row_counts(scope), cancel).await?;
+        let path = self.path(&scope.database)?;
+        let sql = catalog::row_counts(&path, scope);
+        let rows = self.fetch(&sql, cancel).await?;
         rows.into_iter().map(catalog::row_count).collect()
     }
 
@@ -229,6 +222,20 @@ impl Connection for SqlServerConnection {
 }
 
 impl SqlServerConnection {
+    /// What to write before the name of a view in this database.
+    fn path(&self, database: &str) -> Result<String, DriverError> {
+        if !self.one_database {
+            return Ok(catalog::path(database));
+        }
+        let current = self.database.as_deref().unwrap_or_default();
+        if current.to_lowercase() == database.to_lowercase() {
+            return Ok(String::new());
+        }
+        Err(DriverError::unsupported(
+            "using another database on the same connection",
+        ))
+    }
+
     async fn run_batch(
         &mut self,
         batch: &Batch<'_>,
@@ -455,67 +462,11 @@ impl Target<'_> {
     }
 }
 
-fn connect_error(error: Error, options: &ConnectionOptions) -> DriverError {
-    match &error {
-        Error::Tls(text) if !options.trust_server_certificate && text.contains("certificate") => {
-            return DriverError::new(ErrorKind::Certificate, certificate_message(text));
-        }
-        Error::Io { message, .. } => {
-            return DriverError::new(
-                ErrorKind::Connect,
-                format!("{}:{}: {message}", options.host, options.port),
-            );
-        }
-        _ => {}
-    }
-    let kind = match error.code() {
-        // Login failed; untrusted domain; locked out; password expired; password
-        // must be changed.
-        Some(18456 | 18452 | 18486 | 18487 | 18488) => ErrorKind::Authentication,
-        _ => ErrorKind::Connect,
-    };
-    DriverError {
-        code: error.code(),
-        ..DriverError::new(kind, text_of(&error))
-    }
-}
-
-/// Keeps the reason from `tiberius` and leaves out its advice, which is about
-/// calling its functions.
-fn certificate_message(text: &str) -> String {
-    let reason = text
-        .split_once("handshake: ")
-        .and_then(|(_, rest)| rest.split_once(" To connect anyway"))
-        .map(|(reason, _)| reason.trim_end_matches('.'));
-    match reason {
-        Some(reason) => format!("The server's certificate could not be verified: {reason}."),
-        None => "The server's certificate could not be verified.".into(),
-    }
-}
-
 /// The part of an error that means something to the user.
 fn text_of(error: &Error) -> String {
     match error {
         Error::Server(server) => server.message().into(),
         Error::Io { message, .. } => message.clone(),
         other => other.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_query_is_not_ended_by_the_library() {
-        let options = ConnectionOptions {
-            host: "localhost".into(),
-            port: 1433,
-            database: None,
-            user: "reader".into(),
-            password: String::new().into(),
-            trust_server_certificate: false,
-        };
-        assert_eq!(config(&options).get_command_timeout(), None);
     }
 }

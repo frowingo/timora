@@ -335,7 +335,7 @@ impl Explorer {
             TreeItem::new(id, text)
         };
         match catalog.view(&place) {
-            View::Loading if connected => {
+            View::Loading if connected && !catalog.is_connecting(&place) => {
                 item.child(note(RowKind::Loading, "Loading").disabled(true))
             }
             View::Loading => item.child(note(RowKind::Loading, "Connecting").disabled(true)),
@@ -530,8 +530,7 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     catalog.is_listing(&row.place)
                         && !matches!(catalog.view(&row.place), View::Loading)
                 });
-            let uncounted =
-                catalog.is_some_and(|catalog| catalog.counts_problem(&row.place).is_some());
+            let incomplete = catalog.is_some_and(|catalog| catalog.warning(&row.place).is_some());
             let connected = catalog.is_some_and(Catalog::is_connected);
             item.child(
                 line.child(Icon::new(arrow).xsmall().text_color(muted))
@@ -545,7 +544,7 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     })
                     .child(name)
                     .when(busy, |line| line.child(Spinner::new().xsmall()))
-                    .when(uncounted, |line| {
+                    .when(incomplete, |line| {
                         line.child(
                             Icon::new(IconName::TriangleAlert)
                                 .xsmall()

@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 use timora_drivers::SqlServer;
 
+use super::catalog::IDLE;
 use crate::{
     connections::SavedConnection,
     testing::{FakeDriver, PASSWORD, Setup, Ui, container},
@@ -534,4 +535,206 @@ fn a_lost_connection_comes_back_with_the_new_details(cx: &mut TestAppContext) {
     ui.choose(&saved, "Connect", cx);
     ui.wait_for_rows(&["other, connected", "archive", "shop"], cx);
     assert_eq!(setup.driver.state().host.as_deref(), Some("other"));
+}
+
+/// A server like Azure SQL Database, with `database` in the saved connection.
+fn setup_separate(database: &str, cx: &mut TestAppContext) -> (Setup, Ui) {
+    let setup = Setup::new();
+    {
+        let mut state = setup.driver.state();
+        state.separate = true;
+        state.databases.insert("master".into(), Default::default());
+    }
+    add_table(&setup, "archive", "dbo", "old", 7);
+    add_table(&setup, "shop", "dbo", "customers", 12);
+    add_table(&setup, "shop", "sales", "leads", 3);
+    let ui = setup.open(cx);
+    ui.fill_form("server", cx);
+    ui.fill("connection-database", database, cx);
+    ui.click("save-connection", cx);
+    (setup, ui)
+}
+
+fn wait_for_sessions(setup: &Setup, ui: &Ui, count: usize, cx: &mut TestAppContext) {
+    ui.wait_until("the number of sessions", cx, |_| {
+        setup.driver.sessions.load(Ordering::SeqCst) == count
+    });
+}
+
+#[gpui_kit::test]
+fn on_azure_each_opened_database_has_a_connection(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
+    assert_eq!(asked(&setup), ["connect master", "databases"]);
+
+    ui.click_row("shop", cx);
+    ui.wait_for_rows(
+        &[
+            "server, connected",
+            "archive",
+            "master",
+            "shop",
+            "dbo",
+            "sales",
+        ],
+        cx,
+    );
+    ui.click_row("dbo", cx);
+    let with_tables = [
+        "server, connected",
+        "archive",
+        "master",
+        "shop",
+        "dbo",
+        "customers, ~12 rows",
+        "sales",
+    ];
+    ui.wait_for_rows(&with_tables, cx);
+    assert_eq!(
+        asked(&setup),
+        [
+            "connect shop",
+            "schemas shop",
+            "tables shop.dbo",
+            "counts shop.dbo"
+        ]
+    );
+    wait_for_sessions(&setup, &ui, 2, cx);
+
+    // It is closed when it is not used, and what it listed stays.
+    cx.executor().advance_clock(IDLE);
+    wait_for_sessions(&setup, &ui, 1, cx);
+    assert_eq!(ui.rows(cx), with_tables);
+    ui.click_row("sales", cx);
+    ui.wait_until("the other schema", cx, |_| {
+        setup
+            .driver
+            .state()
+            .asked
+            .contains(&"counts shop.sales".into())
+    });
+    assert_eq!(
+        asked(&setup),
+        ["connect shop", "tables shop.sales", "counts shop.sales"]
+    );
+
+    let [saved] = setup.saved().try_into().unwrap();
+    ui.choose(&saved, "Disconnect", cx);
+    wait_for_sessions(&setup, &ui, 0, cx);
+}
+
+#[gpui_kit::test]
+fn on_azure_a_refused_database_does_not_stop_the_others(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("", cx);
+    fail(&setup, "connect archive");
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
+
+    ui.click_row("archive", cx);
+    let refused = [
+        "server, connected",
+        "archive",
+        "Sign-in failed",
+        "master",
+        "shop",
+    ];
+    ui.wait_for_rows(&refused, cx);
+    ui.click_row("shop", cx);
+    ui.wait_for_rows(&[refused.as_slice(), &["dbo", "sales"]].concat(), cx);
+
+    setup.driver.state().failing.clear();
+    ui.click("retry", cx);
+    ui.wait_for_rows(
+        &[
+            "server, connected",
+            "archive",
+            "dbo",
+            "master",
+            "shop",
+            "dbo",
+            "sales",
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn on_azure_connecting_to_a_database_can_be_cancelled(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("", cx);
+    hold(&setup, "connect shop");
+    ui.click_row("server", cx);
+    let closed = ["server, connected", "archive", "master", "shop"];
+    ui.wait_for_rows(&closed, cx);
+    ui.click_row("shop", cx);
+    ui.wait_for_rows(&[closed.as_slice(), &["Connecting"]].concat(), cx);
+    let waiting = |count| {
+        let waiting = Arc::clone(&setup.driver.waiting);
+        move |_: &mut gpui_kit::Window| waiting.load(Ordering::SeqCst) == count
+    };
+    ui.wait_until("the attempt", cx, waiting(1));
+
+    ui.click("cancel-loading", cx);
+
+    ui.wait_for_rows(&closed, cx);
+    ui.wait_until("the attempt to stop", cx, waiting(0));
+}
+
+#[gpui_kit::test]
+fn on_azure_a_lost_connection_to_a_database_is_opened_again(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
+    ui.click_row("shop", cx);
+    let open = [
+        "server, connected",
+        "archive",
+        "master",
+        "shop",
+        "dbo",
+        "sales",
+    ];
+    ui.wait_for_rows(&open, cx);
+
+    setup.driver.state().cut = true;
+    ui.click_row("dbo", cx);
+    ui.wait_for_rows(&[&open[..5], &["Connection lost", "sales"]].concat(), cx);
+    ui.click("retry", cx);
+    ui.wait_for_rows(
+        &[&open[..5], &["customers, ~12 rows", "sales"]].concat(),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn on_azure_all_databases_are_listed_next_to_the_saved_one(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("shop", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
+    assert_eq!(
+        asked(&setup),
+        ["connect shop", "connect master", "databases"]
+    );
+    wait_for_sessions(&setup, &ui, 1, cx);
+
+    // It is open already.
+    ui.click_row("shop", cx);
+    ui.wait_until("the schemas", cx, |_| {
+        setup.driver.state().asked == ["schemas shop"]
+    });
+}
+
+#[gpui_kit::test]
+fn on_azure_a_user_of_one_database_sees_that_one(cx: &mut TestAppContext) {
+    let (setup, ui) = setup_separate("shop", cx);
+    fail(&setup, "connect master");
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "shop"], cx);
+    assert_eq!(
+        ui.label("explorer-problem", cx).as_deref(),
+        Some("Other databases are not listed")
+    );
+    ui.click_row("shop", cx);
+    ui.wait_for_rows(&["server, connected", "shop", "dbo", "sales"], cx);
+    wait_for_sessions(&setup, &ui, 1, cx);
 }
