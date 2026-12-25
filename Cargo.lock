@@ -8000,6 +8000,7 @@ dependencies = [
  "dirs 6.0.0",
  "encoding_rs",
  "gpui-kit",
+ "image",
  "mongodb",
  "percent-encoding",
  "rust_xlsxwriter",

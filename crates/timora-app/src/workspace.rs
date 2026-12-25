@@ -1,11 +1,12 @@
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, actions,
+    App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Root, Sizable as _, TitleBar, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
+        ActiveTheme as _, Disableable as _, Icon, Root, Selectable as _, Sizable as _, TitleBar,
+        WindowExt as _,
+        button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel},
         status_bar::StatusBar,
@@ -23,17 +24,29 @@ use crate::{
     explorer::{Browse, Explorer},
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
-        SaveQuery, SaveQueryAs, TabFolder,
+        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, QueryPane, Restored,
+        RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
     },
-    search, theme,
+    search,
+    settings::SettingsPanel,
+    theme::{self, ThemeChoice},
 };
 
-actions!(workspace, [Search, ToggleSidebar, ToggleResults]);
+actions!(
+    workspace,
+    [Search, OpenSettings, ToggleSidebar, ToggleResults]
+);
 
 pub const KEY_CONTEXT: &str = "Workspace";
 /// How long closing the window waits for the disk.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// What the sidebar shows.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Connections,
+    Settings,
+}
 
 /// The main window: connections on the left, queries on the right.
 ///
@@ -42,13 +55,15 @@ pub struct Workspace {
     connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
+    settings: Entity<SettingsPanel>,
+    view: View,
     shows_sidebar: bool,
     /// Waits for what the user chooses in the search. It has to outlive its dialog
     /// for the answer to arrive.
     searching: Option<(Entity<search::Search>, Subscription)>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Workspace {
@@ -69,11 +84,17 @@ impl Workspace {
         });
         Self {
             connections,
+            settings: cx.new(|cx| SettingsPanel::new(window, cx)),
+            view: View::Connections,
             shows_sidebar: true,
             searching: None,
             closing: None,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
+                    theme::follow_system(window, cx);
+                }),
+                // The choice may be to follow the system again.
+                cx.observe_global_in::<ThemeChoice>(window, |_, window, cx| {
                     theme::follow_system(window, cx);
                 }),
                 // The status bar says what is connected.
@@ -159,6 +180,74 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows a view in the sidebar.
+    fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        self.shows_sidebar = true;
+        // What had the focus may be gone.
+        match view {
+            View::Connections => self.queries.update(cx, |pane, cx| pane.focus(window, cx)),
+            View::Settings => {
+                self.settings.focus_handle(cx).focus(window, cx);
+                self.settings
+                    .update(cx, |settings, cx| settings.list_fonts(window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Which view the sidebar shows. The button of the current one hides it.
+    fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = theme::colors(cx);
+        let button = |id: &'static str, view: View, icon: Icon, label: &'static str| {
+            let shown = self.shows_sidebar && self.view == view;
+            let foreground = match shown {
+                true => colors.activity_bar_active_foreground,
+                false => colors.activity_bar_foreground,
+            };
+            let variant = ButtonCustomVariant::new(cx)
+                .foreground(foreground)
+                .hover_foreground(colors.activity_bar_active_foreground)
+                .hover(colors.activity_bar_active.opacity(0.5))
+                .active(colors.activity_bar_active);
+            Button::new(id)
+                .custom(variant)
+                .selected(shown)
+                .aria_selected(shown)
+                .size(px(38.))
+                .p_0()
+                .child(icon.size_5())
+                .accessibility_label(label)
+                .tooltip(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    match this.shows_sidebar && this.view == view {
+                        true => this.toggle_sidebar(window, cx),
+                        false => this.show(view, window, cx),
+                    }
+                }))
+        };
+        v_flex()
+            .w(px(52.))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .py(px(7.))
+            .bg(colors.activity_bar)
+            .child(button(
+                "show-connections",
+                View::Connections,
+                icons::server(),
+                "Connections",
+            ))
+            .child(button(
+                "show-settings",
+                View::Settings,
+                Icon::new(IconName::Settings),
+                "Settings",
+            ))
+    }
+
     fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The answer to a question comes first.
         if window.has_active_dialog(cx) {
@@ -170,7 +259,7 @@ impl Workspace {
             window,
             |this, _, found: &search::Found, window, cx| match found {
                 search::Found::Table(table) => {
-                    this.shows_sidebar = true;
+                    this.show(View::Connections, window, cx);
                     this.explorer
                         .update(cx, |explorer, cx| explorer.show_table(table, cx));
                     cx.notify();
@@ -391,6 +480,15 @@ impl Render for Workspace {
                 this.queries.update(cx, |pane, cx| pane.cancel_active(cx));
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
+            .child(see_drags())
+            .group(DROP_GROUP)
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.open_dropped(files, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.show(View::Settings, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
             )
@@ -399,6 +497,8 @@ impl Render for Workspace {
                     .update(cx, |pane, cx| pane.toggle_results(window, cx));
             }))
             .on_action(cx.listener(|this, _: &AddConnection, window, cx| {
+                // Where the new one will appear.
+                this.show(View::Connections, window, cx);
                 open_form(&this.connections, None, window, cx);
             }))
             .child(
@@ -410,18 +510,31 @@ impl Render for Workspace {
                     .child(self.render_window_buttons(cx)),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("workspace-panels")
-                        .child(
-                            resizable_panel()
-                                .size(px(280.))
-                                .fixed()
-                                .visible(self.shows_sidebar)
-                                .size_range(px(180.)..px(480.))
-                                .child(self.explorer.clone()),
-                        )
-                        .child(resizable_panel().child(self.queries.clone())),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_activity_bar(cx))
+                    .child(
+                        div().flex_1().h_full().min_w_0().child(
+                            h_resizable("workspace-panels")
+                                .child(
+                                    resizable_panel()
+                                        .size(px(280.))
+                                        .fixed()
+                                        .visible(self.shows_sidebar)
+                                        .size_range(px(180.)..px(480.))
+                                        .child(match self.view {
+                                            View::Connections => {
+                                                self.explorer.clone().into_any_element()
+                                            }
+                                            View::Settings => {
+                                                self.settings.clone().into_any_element()
+                                            }
+                                        }),
+                                )
+                                .child(resizable_panel().child(self.queries.clone())),
+                        ),
+                    ),
             )
             .child(self.render_status_bar(cx))
     }

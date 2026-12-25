@@ -24,11 +24,13 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    BeautifyJson, highlight, json,
+    BeautifyJson,
+    file_view::{self, FileView},
+    highlight, json,
     kept::{About, KeptFile, KeptTab},
     kind::{Decided, Kind},
     tab::{Notice, Origin, QueryTab, Target, picker},
-    text_file::{self, Outside, Stamp},
+    text_file::{self, Outside, Refused, Stamp},
 };
 use crate::connections::{Connections, Problem};
 
@@ -45,6 +47,8 @@ pub(super) struct Document {
     pub kind: Kind,
     decided: Decided,
     file: Option<OpenFile>,
+    /// Takes the place of the editor for a file that cannot be edited.
+    pub(super) view: Option<Entity<FileView>>,
     /// Goes up when the text changes.
     revision: u64,
     /// The text differs from the file.
@@ -72,18 +76,32 @@ pub(super) struct ReadFile {
     formatted: Option<Result<String, json::Invalid>>,
 }
 
+/// What there is to show of a file.
+pub(super) enum Opened {
+    Text(ReadFile),
+    /// Not to be edited.
+    Other(PathBuf, Stamp),
+}
+
 impl ReadFile {
     /// Waits for the disk.
-    pub fn read(path: PathBuf) -> Result<Self, String> {
-        let contents = text_file::read(&path)?;
+    pub fn read(path: PathBuf) -> Result<Opened, String> {
+        let contents = match text_file::read(&path) {
+            Ok(contents) => contents,
+            Err(Refused::Unreadable(why)) => return Err(why),
+            Err(Refused::TooLarge | Refused::NotText) => {
+                let stamp = file_view::stamp(&path).map_err(|error| format!("{error}."))?;
+                return Ok(Opened::Other(path, stamp));
+            }
+        };
         let kind = Kind::of_file(&path).unwrap_or(Kind::Text);
         let formatted = (kind == Kind::Json).then(|| json::beautify(&contents.text, ""));
-        Ok(Self {
+        Ok(Opened::Text(Self {
             path,
             kind,
             contents,
             formatted,
-        })
+        }))
     }
 }
 
@@ -94,6 +112,7 @@ impl Document {
             kind: Kind::default(),
             decided: Decided::default(),
             file: None,
+            view: None,
             revision: 0,
             changed: false,
             saving: false,
@@ -142,6 +161,12 @@ impl QueryTab {
     ) -> Self {
         let mut tab = Self::new(number, Origin::default(), connections, window, cx);
         let KeptTab { about, text, .. } = kept;
+        tab.named = about.named.map(|named| (about.kind.untitled(), named));
+        if let Some(file) = about.file.as_ref().filter(|file| file.only_shown) {
+            tab.document.id = about.id;
+            tab.show_only(file.path.clone(), file.stamp.clone(), window, cx);
+            return tab;
+        }
         tab.set_text(text.to_string(), window, cx);
         tab.document.id = about.id;
         tab.document.decided = about.decided;
@@ -174,6 +199,7 @@ impl QueryTab {
             about: About {
                 id: document.id,
                 number: self.number(),
+                named: self.named.map(|(_, number)| number),
                 kind: document.kind,
                 decided: document.decided,
                 file: file.map(|file| KeptFile {
@@ -181,6 +207,7 @@ impl QueryTab {
                     stamp: file.stamp.clone(),
                     marked: file.marked,
                     changed: document.changed,
+                    only_shown: document.view.is_some(),
                 }),
                 connection: self.target.as_ref().map(|target| target.connection.clone()),
                 database: self
@@ -192,6 +219,26 @@ impl QueryTab {
             text: self.editor.read(cx).text().clone(),
             revision: document.revision,
         }
+    }
+
+    /// Shows a file that cannot be edited. The editor stays empty behind it.
+    pub fn show_only(
+        &mut self,
+        path: PathBuf,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.document.view = Some(cx.new(|cx| FileView::new(path.clone(), window, cx)));
+        self.document.file = Some(OpenFile {
+            path,
+            stamp,
+            marked: false,
+            clean: vec![Rope::new()],
+        });
+        self.set_kind(Kind::Text, cx);
+        self.focus(window, cx);
+        cx.notify();
     }
 
     pub fn show_file(&mut self, read: ReadFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -358,6 +405,10 @@ impl QueryTab {
         if self.document.saving {
             return Task::ready(false);
         }
+        // Saving the empty editor would destroy the file.
+        if self.document.view.is_some() {
+            return Task::ready(true);
+        }
         self.document.saving = true;
         let file = self.document.file.as_ref();
         let known = file.map(|file| (file.path.clone(), file.stamp.clone()));
@@ -440,6 +491,9 @@ impl QueryTab {
 
     /// Formats the selected text, or all of it if nothing is selected.
     pub fn beautify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.view.is_some() {
+            return;
+        }
         let editor = self.editor.read(cx);
         let selection = editor.selected_range();
         let all = editor.text().clone();

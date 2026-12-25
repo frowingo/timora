@@ -23,8 +23,8 @@ use crate::{
     query::{
         BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, RunQuery, SaveQuery, SaveQueryAs,
     },
-    theme::{UseMonarch, UseMorpho},
-    workspace::{ToggleResults, ToggleSidebar},
+    theme::{UseDarkAppearance, UseLightAppearance, UseMonarch, UseMorpho, UseSystemAppearance},
+    workspace::{OpenSettings, ToggleResults, ToggleSidebar},
 };
 
 /// The most tables shown at once. Typing more is faster than scrolling further.
@@ -68,6 +68,10 @@ fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Show or Hide Results", Box::new(ToggleResults)),
         ("Use Theme Morpho", Box::new(UseMorpho)),
         ("Use Theme Monarch", Box::new(UseMonarch)),
+        ("Use System Appearance", Box::new(UseSystemAppearance)),
+        ("Use Light Appearance", Box::new(UseLightAppearance)),
+        ("Use Dark Appearance", Box::new(UseDarkAppearance)),
+        ("Settings…", Box::new(OpenSettings)),
     ]
 }
 

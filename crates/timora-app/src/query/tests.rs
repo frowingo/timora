@@ -91,7 +91,7 @@ fn closing_the_last_tab_shows_the_start_screen(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(pane.read(cx).start_focus.is_focused(window));
         window.click("start-query", cx);
-        assert_eq!(tabs(&pane, cx), ["[Query 2]"]);
+        assert_eq!(tabs(&pane, cx), ["[Query 1]"]);
         assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "");
     })
     .expect("the window is open");
@@ -1012,7 +1012,7 @@ fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
         write(&ui, "SELECT 1", cx);
         close_tab(&ui, way, number, cx);
         let (title, text) = ui.question(cx).expect("a question");
-        assert_eq!(title, format!("Save “Query {number}” before closing?"));
+        assert_eq!(title, "Save “Query 1” before closing?");
         assert_eq!(
             text,
             "Its text is in no file and will be lost if you don’t save it."

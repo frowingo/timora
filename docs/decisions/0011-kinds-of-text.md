@@ -27,7 +27,7 @@ accepts with `serde_json`.
 preference for Turkish. `encoding_rs` reads it. Both are what Firefox uses. A guess can
 be wrong, so the user is told which encoding it was. Saving always writes UTF-8.
 
-**Limits.** Files of up to 10 MB open. In a release build on Linux a key press in
+**Limits.** Files of up to 10 MB open for editing; of larger ones the start is shown. In a release build on Linux a key press in
 one took at most 0.1 s, including the time of the script that measured it. The editor
 measures a whole line when it wraps, and with 1 MB of JSON on one line every key took
 two seconds. So texts over 1 MB, or with a line over 10,000 bytes, are not wrapped, and

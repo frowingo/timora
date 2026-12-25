@@ -1,6 +1,7 @@
 //! The two themes of `docs/design`, and which one the user chose.
 //!
-//! Each has a light and a dark mode. The app follows the mode of the system.
+//! Each has a light and a dark mode. The app follows the system unless the user
+//! chose one of them.
 
 use std::{
     fs,
@@ -11,16 +12,27 @@ use std::{
 
 use gpui_kit::{
     App, AppContext as _, Global, Hsla, SharedString, Task, Window, actions,
-    component::{ActiveTheme as _, Colorize as _, Theme, ThemeRegistry, WindowExt as _},
+    component::{ActiveTheme as _, Colorize as _, Theme, ThemeMode, ThemeRegistry, WindowExt as _},
     rgb,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::commands;
 
-actions!(theme, [UseMorpho, UseMonarch]);
+actions!(
+    theme,
+    [
+        UseMorpho,
+        UseMonarch,
+        UseSystemAppearance,
+        UseLightAppearance,
+        UseDarkAppearance
+    ]
+);
 
 const VERSION: u32 = 1;
+/// The name that GPUI has for it.
+const SYSTEM_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +42,17 @@ pub enum AppTheme {
     Morpho,
     /// Orange.
     Monarch,
+}
+
+/// Light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Whatever the system has, also when it changes.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 impl AppTheme {
@@ -48,6 +71,10 @@ impl AppTheme {
 pub struct Colors {
     pub status_bar_foreground: Hsla,
     pub watermark: Hsla,
+    pub activity_bar: Hsla,
+    pub activity_bar_foreground: Hsla,
+    pub activity_bar_active: Hsla,
+    pub activity_bar_active_foreground: Hsla,
 }
 
 /// The same values as in `docs/design/themes/app-tokens.json`.
@@ -56,29 +83,41 @@ pub fn colors(cx: &App) -> Colors {
 }
 
 fn colors_of(theme: AppTheme, dark: bool) -> Colors {
-    let watermark = match (theme, dark) {
-        (AppTheme::Morpho, false) => 0xD8E0EC,
-        (AppTheme::Morpho, true) => 0x2A3A5C,
-        (AppTheme::Monarch, false) => 0xE2DCD9,
-        (AppTheme::Monarch, true) => 0x43352E,
+    let (watermark, bar, foreground, active) = match (theme, dark) {
+        (AppTheme::Morpho, false) => (0xD8E0EC, 0x0F2148, 0xA9BBDF, 0x2A4585),
+        (AppTheme::Morpho, true) => (0x2A3A5C, 0x070C18, 0x8193B5, 0x1E3565),
+        (AppTheme::Monarch, false) => (0xE2DCD9, 0x241A17, 0xC4B3AA, 0x5A3421),
+        (AppTheme::Monarch, true) => (0x43352E, 0x0D0908, 0xA08F86, 0x4D2B18),
     };
     Colors {
         status_bar_foreground: rgb(0xFFFFFF).into(),
         watermark: rgb(watermark).into(),
+        activity_bar: rgb(bar).into(),
+        activity_bar_foreground: rgb(foreground).into(),
+        activity_bar_active: rgb(active).into(),
+        activity_bar_active_foreground: rgb(0xFFFFFF).into(),
     }
 }
 
 /// What `settings.json` holds.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Settings {
     version: u32,
     theme: AppTheme,
+    /// Older files do not have it.
+    #[serde(default)]
+    appearance: Appearance,
+    /// The font of the interface, or that of the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font: Option<SharedString>,
 }
 
 /// The choice and where it is kept.
 #[derive(Default)]
 pub struct ThemeChoice {
     theme: AppTheme,
+    appearance: Appearance,
+    font: Option<SharedString>,
     /// `None` keeps it only until the app ends.
     path: Option<PathBuf>,
     /// Writes the last choice.
@@ -102,7 +141,12 @@ impl ThemeChoice {
         let text = path.as_ref().and_then(|path| fs::read(path).ok());
         let settings = text.and_then(|text| serde_json::from_slice::<Settings>(&text).ok());
         Self {
-            theme: settings.map(|settings| settings.theme).unwrap_or_default(),
+            theme: settings.as_ref().map(|all| all.theme).unwrap_or_default(),
+            appearance: settings
+                .as_ref()
+                .map(|all| all.appearance)
+                .unwrap_or_default(),
+            font: settings.and_then(|all| all.font),
             path,
             saving: None,
         }
@@ -113,6 +157,17 @@ pub fn chosen(cx: &App) -> AppTheme {
     cx.try_global::<ThemeChoice>()
         .map(|choice| choice.theme)
         .unwrap_or_default()
+}
+
+pub fn appearance(cx: &App) -> Appearance {
+    cx.try_global::<ThemeChoice>()
+        .map(|choice| choice.appearance)
+        .unwrap_or_default()
+}
+
+/// `None` is the font of the system.
+pub fn font(cx: &App) -> Option<SharedString> {
+    cx.try_global::<ThemeChoice>()?.font.clone()
 }
 
 /// Makes the themes known to the kit and shows the chosen one.
@@ -131,11 +186,14 @@ pub fn init(choice: ThemeChoice, cx: &mut App) {
     show(cx);
     cx.on_action(|_: &UseMorpho, cx| choose(AppTheme::Morpho, cx));
     cx.on_action(|_: &UseMonarch, cx| choose(AppTheme::Monarch, cx));
+    cx.on_action(|_: &UseSystemAppearance, cx| choose_appearance(Appearance::System, cx));
+    cx.on_action(|_: &UseLightAppearance, cx| choose_appearance(Appearance::Light, cx));
+    cx.on_action(|_: &UseDarkAppearance, cx| choose_appearance(Appearance::Dark, cx));
 }
 
-/// Applies the chosen theme in the current mode.
+/// Applies the choice. The window adds the mode of the system.
 fn show(cx: &mut App) {
-    let theme = chosen(cx);
+    let (theme, appearance) = (chosen(cx), appearance(cx));
     let themes = ThemeRegistry::global(cx).themes();
     let find = |dark| themes.get(theme.name(dark)).cloned();
     let (Some(light), Some(dark)) = (find(false), find(true)) else {
@@ -144,15 +202,30 @@ fn show(cx: &mut App) {
     let current = Theme::global_mut(cx);
     current.light_theme = light;
     current.dark_theme = dark;
-    let mode = current.mode;
+    let mode = match appearance {
+        Appearance::System => current.mode,
+        Appearance::Light => ThemeMode::Light,
+        Appearance::Dark => ThemeMode::Dark,
+    };
     Theme::change(mode, None, cx);
+    // A font that is not installed any more stays chosen, in case it comes back.
+    let installed = |font: &SharedString| {
+        let fonts = cx.text_system().all_font_names();
+        fonts.iter().any(|name| name == font.as_ref())
+    };
+    let font = font(cx).filter(installed);
+    Theme::update(cx, |theme| {
+        theme.font_family = font.unwrap_or(SYSTEM_FONT.into());
+    });
     // The observer from `init` does not see changes of the same update.
     fill_selection(cx);
 }
 
-/// Follows the light or dark mode of the system.
+/// Takes the mode of the system, unless the user chose one.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
+    if appearance(cx) == Appearance::System {
+        Theme::sync_system_appearance(Some(window), cx);
+    }
 }
 
 /// The kit makes the colour of a selected row in a list almost transparent, for
@@ -172,12 +245,36 @@ fn fill_selection(cx: &mut App) {
     }
 }
 
-fn choose(theme: AppTheme, cx: &mut App) {
-    if chosen(cx) == theme {
-        return;
+pub fn choose(theme: AppTheme, cx: &mut App) {
+    if chosen(cx) != theme {
+        cx.global_mut::<ThemeChoice>().theme = theme;
+        apply(cx);
     }
+}
+
+pub fn choose_appearance(value: Appearance, cx: &mut App) {
+    if appearance(cx) != value {
+        cx.global_mut::<ThemeChoice>().appearance = value;
+        apply(cx);
+    }
+}
+
+pub fn choose_font(value: Option<SharedString>, cx: &mut App) {
+    if font(cx) != value {
+        cx.global_mut::<ThemeChoice>().font = value;
+        apply(cx);
+    }
+}
+
+/// Shows a new choice and keeps it.
+fn apply(cx: &mut App) {
     let choice = cx.global_mut::<ThemeChoice>();
-    choice.theme = theme;
+    let settings = Settings {
+        version: VERSION,
+        theme: choice.theme,
+        appearance: choice.appearance,
+        font: choice.font.clone(),
+    };
     let path = choice.path.clone();
     let before = mem::take(&mut choice.saving);
     show(cx);
@@ -192,7 +289,9 @@ fn choose(theme: AppTheme, cx: &mut App) {
         if let Some(before) = before {
             before.await;
         }
-        let saved = cx.background_spawn(async move { save(&path, theme) }).await;
+        let saved = cx
+            .background_spawn(async move { save(&path, settings) })
+            .await;
         if let Err(error) = saved {
             cx.update(|cx| report(error.to_string().into(), cx));
         }
@@ -200,14 +299,10 @@ fn choose(theme: AppTheme, cx: &mut App) {
     cx.global_mut::<ThemeChoice>().saving = Some(saving);
 }
 
-fn save(path: &Path, theme: AppTheme) -> io::Result<()> {
+fn save(path: &Path, settings: Settings) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(folder)?;
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    let settings = Settings {
-        version: VERSION,
-        theme,
-    };
     serde_json::to_writer_pretty(&mut file, &settings)?;
     file.write_all(b"\n")?;
     file.persist(path)?;
@@ -230,7 +325,7 @@ fn report(error: SharedString, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, component::ThemeMode};
+    use gpui_kit::TestAppContext;
     use serde_json::Value;
 
     use super::*;
@@ -258,6 +353,13 @@ mod tests {
             assert!(cx.theme().theme_name().starts_with("Timora Monarch"));
             cx.dispatch_action(&UseMorpho);
             cx.dispatch_action(&UseMonarch);
+            cx.dispatch_action(&UseDarkAppearance);
+            assert!(cx.theme().is_dark());
+            cx.dispatch_action(&UseLightAppearance);
+            assert!(!cx.theme().is_dark());
+            // One that this computer does not have stays chosen.
+            choose_font(Some("No Such Font".into()), cx);
+            assert_eq!(cx.theme().font_family, SYSTEM_FONT);
         });
         cx.run_until_parked();
         cx.update(|cx| {
@@ -266,7 +368,16 @@ mod tests {
         });
         cx.update(|cx| assert_eq!(cx.theme().list_active.a, 1.));
 
-        assert_eq!(ThemeChoice::load(Some(path)).theme, AppTheme::Monarch);
+        let choice = ThemeChoice::load(Some(path.clone()));
+        assert_eq!(choice.theme, AppTheme::Monarch);
+        assert_eq!(choice.appearance, Appearance::Light);
+        assert_eq!(choice.font.as_deref(), Some("No Such Font"));
+
+        // Before the appearance could be chosen.
+        fs::write(&path, r#"{ "version": 1, "theme": "monarch" }"#).unwrap();
+        let choice = ThemeChoice::load(Some(path));
+        assert_eq!(choice.theme, AppTheme::Monarch);
+        assert_eq!(choice.appearance, Appearance::System);
     }
 
     #[test]
@@ -295,6 +406,10 @@ mod tests {
                 let expected = Colors {
                     status_bar_foreground: color("status_bar.foreground"),
                     watermark: color("watermark.foreground"),
+                    activity_bar: color("activity_bar.background"),
+                    activity_bar_foreground: color("activity_bar.foreground"),
+                    activity_bar_active: color("activity_bar.active.background"),
+                    activity_bar_active_foreground: color("activity_bar.active.foreground"),
                 };
                 assert_eq!(colors_of(theme, dark), expected);
             }
