@@ -8,7 +8,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
+    App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, h_flex,
         menu::PopupMenu,
@@ -27,6 +28,10 @@ const CELL_LIMIT: usize = 300;
 
 /// The rows that decide how wide a column starts.
 const MEASURED_ROWS: usize = 50;
+
+/// Room for the number of any row, next to the strip of the kit that selects a
+/// row.
+const NUMBERS_WIDTH: f32 = 36.;
 
 /// The most fields of documents that get a column. Some collections use data as
 /// names, and then every document has other fields.
@@ -385,9 +390,43 @@ fn is_number(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::Float(_) | Value::Decimal(_))
 }
 
+impl ResultTable {
+    /// The first column on the screen has the numbers of the rows. This is the
+    /// one of the result.
+    pub fn data_column(shown: usize) -> Option<usize> {
+        shown.checked_sub(1)
+    }
+}
+
+/// Selects rows as a click on them would.
+fn select_row(
+    table: &mut TableState<ResultTable>,
+    row: usize,
+    event: &ClickEvent,
+    cx: &mut Context<TableState<ResultTable>>,
+) {
+    let mut rows = table.selected_rows(cx);
+    let modifiers = event.modifiers();
+    if modifiers.shift && !rows.is_empty() {
+        let first = rows.iter().copied().fold(row, usize::min);
+        let last = rows.iter().copied().fold(row, usize::max);
+        rows = (first..=last).collect();
+    } else if modifiers.secondary(cx) {
+        match rows.iter().position(|selected| *selected == row) {
+            Some(index) => {
+                rows.remove(index);
+            }
+            None => rows.push(row),
+        }
+    } else {
+        rows = vec![row];
+    }
+    table.set_selected_rows(rows, cx);
+}
+
 impl TableDelegate for ResultTable {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
+        self.columns.len() + 1
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -395,7 +434,15 @@ impl TableDelegate for ResultTable {
     }
 
     fn column(&self, index: usize, _: &App) -> Column {
-        self.columns.get(index).cloned().unwrap_or_default()
+        match Self::data_column(index) {
+            Some(index) => self.columns.get(index).cloned().unwrap_or_default(),
+            None => Column::new("row-number", "")
+                .width(px(NUMBERS_WIDTH))
+                .fixed_left()
+                .resizable(false)
+                .selectable(false)
+                .p_0(),
+        }
     }
 
     fn render_td(
@@ -405,6 +452,24 @@ impl TableDelegate for ResultTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let Some(column) = Self::data_column(column) else {
+            return h_flex()
+                .id(("row-number", row))
+                .test_support()
+                .size_full()
+                .justify_end()
+                // As far down as the text of the other cells.
+                .pt_0p5()
+                .pr_2()
+                .bg(cx.theme().table_head)
+                .text_color(cx.theme().table_head_foreground)
+                .child((row + 1).to_string())
+                .on_click(cx.listener(move |table, event, _, cx| {
+                    cx.stop_propagation();
+                    select_row(table, row, event, cx);
+                }))
+                .into_any_element();
+        };
         let is_null = matches!(self.cell(row, column), Some(Cell::Value(Value::Null)));
         let numeric = self.numeric.get(column) == Some(&true);
         div()
@@ -416,14 +481,18 @@ impl TableDelegate for ResultTable {
                 this.italic().text_color(cx.theme().muted_foreground)
             })
             .children(self.cell_start(row, column))
+            .into_any_element()
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
+        let column = Self::data_column(column)?;
         self.cell_start(row, column).map(SharedString::from)
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
-        self.cell_start(row, column).unwrap_or_default()
+        let column = Self::data_column(column);
+        let text = column.and_then(|column| self.cell_start(row, column));
+        text.unwrap_or_default()
     }
 
     fn context_menu(

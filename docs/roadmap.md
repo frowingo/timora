@@ -52,12 +52,12 @@ simple queries without the app ever freezing.
 
 Icon, themes and window as described in `docs/design/README.md`.
 
-- [ ] Load the two themes, with the app's own colours in one module
-- [ ] Choose the theme, and keep the choice
+- [x] Load the two themes, with the app's own colours in one module
+- [x] Choose the theme, and keep the choice
 - [ ] Change the app icon with the theme. Needs a way around the ban on `unsafe` code,
   see `docs/design/README.md`
-- [ ] Window frame: status bar, tabs, toolbar and connection state
-- [ ] Start screen when no tab is open
+- [x] Window frame: status bar, tabs, toolbar and connection state
+- [x] Start screen when no tab is open
 - [ ] Search for tables and commands from the title bar
 - [ ] Activity bar, once there is a second view for it
 

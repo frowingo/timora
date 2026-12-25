@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, actions,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariant, ButtonVariants as _},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
@@ -25,7 +25,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
 use timora_core::{DatabaseKind, Table};
@@ -414,12 +414,12 @@ impl Explorer {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .h_9()
+            .h_10()
             .pl_3()
-            .pr_1()
+            .pr_2()
             .flex_shrink_0()
             .text_sm()
-            .child(div().flex_1().child("Connections"))
+            .child(div().flex_1().font_semibold().child("Connections"))
             .child(
                 Button::new("refresh")
                     .ghost()
@@ -543,9 +543,11 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
     let id = &entry.item().id;
     let item = ListItem::new(id.clone())
         .h_7()
+        .mx_1p5()
+        .rounded(cx.theme().radius)
         .py_0()
-        .pr_1()
-        .pl(rems(0.5 + entry.depth() as f32 * 0.75))
+        .pr_2()
+        .pl(rems(0.25 + entry.depth() as f32 * 0.75))
         .text_sm();
     let this = explorer.read(cx);
     let Some(row) = this.rows.get(id) else {
@@ -572,21 +574,46 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                         && !matches!(catalog.view(&row.place), View::Loading)
                 });
             let incomplete = catalog.is_some_and(|catalog| catalog.warning(&row.place).is_some());
-            let connected = catalog.is_some_and(Catalog::is_connected);
+            let state = catalog.and_then(|catalog| match catalog.is_connected() {
+                true => Some(cx.theme().success),
+                false => catalog.problem(&Place::Server).map(|_| cx.theme().danger),
+            });
             item.child(
                 line.child(slot().child(Icon::new(arrow).xsmall().text_color(muted)))
-                    .child(slot().child(match is_connection {
-                        true => {
-                            let kind = this.kind(row.connection, cx);
-                            kind.map_or_else(icons::database, icons::connection)
-                                .size_4()
-                                .text_color(match connected {
-                                    true => cx.theme().success,
+                    .child(
+                        slot().child(match is_connection {
+                            true => {
+                                let kind = this.kind(row.connection, cx);
+                                let icon = kind.map_or_else(icons::database, icons::connection);
+                                let connected = catalog.is_some_and(Catalog::is_connected);
+                                let icon = icon.size_4().text_color(match connected {
+                                    true => cx.theme().sidebar_foreground,
                                     false => muted,
-                                })
-                        }
-                        false => icons::database().small().text_color(muted),
-                    }))
+                                });
+                                // Not connected is normal and has no dot.
+                                let dot = state.map(|color| {
+                                    div()
+                                        .absolute()
+                                        .right(px(-3.))
+                                        .bottom(px(-2.))
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(cx.theme().sidebar)
+                                        .bg(color)
+                                });
+                                div()
+                                    .relative()
+                                    .child(icon)
+                                    .children(dot)
+                                    .into_any_element()
+                            }
+                            false => icons::database()
+                                .small()
+                                .text_color(muted)
+                                .into_any_element(),
+                        }),
+                    )
                     .child(name)
                     .when(busy, |line| line.child(Spinner::new().xsmall()))
                     .when(incomplete, |line| {
@@ -623,7 +650,6 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                         line.child(
                             div()
                                 .flex_shrink_0()
-                                .pr_1()
                                 .text_xs()
                                 .text_color(muted)
                                 .child(rows.to_string()),

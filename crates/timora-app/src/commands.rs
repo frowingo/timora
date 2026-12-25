@@ -9,7 +9,8 @@ use crate::{
         self, CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, OpenFile, RunQuery,
         SaveQuery, SaveQueryAs,
     },
-    workspace,
+    theme::{self, AppTheme, UseMonarch, UseMorpho},
+    workspace::{self, ToggleResults, ToggleSidebar},
 };
 
 actions!(timora, [Quit]);
@@ -38,6 +39,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
+        KeyBinding::new(shortcut!("shift-n"), AddConnection, None),
         KeyBinding::new(shortcut!("w"), CloseQuery, None),
         KeyBinding::new(shortcut!("o"), OpenFile, None),
         KeyBinding::new(shortcut!("s"), SaveQuery, None),
@@ -52,6 +54,13 @@ pub fn init(cx: &mut App) {
     ]);
     // Deferred, because the window that got the shortcut is still busy with it.
     cx.on_action(|_: &Quit, cx| cx.defer(workspace::quit));
+    set_menus(cx);
+}
+
+/// Builds the menu bar. The theme in use has a mark, so this has to run again
+/// after another one was chosen.
+pub fn set_menus(cx: &mut App) {
+    let chosen = theme::chosen(cx);
     cx.set_menus(vec![
         Menu::new("Timora").items([MenuItem::action("Quit Timora", Quit)]),
         Menu::new("File").items([
@@ -68,6 +77,15 @@ pub fn init(cx: &mut App) {
         Menu::new("Query").items([
             MenuItem::action("Run Query", RunQuery),
             MenuItem::action("Cancel Query", CancelQuery),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+            MenuItem::action("Show or Hide Results", ToggleResults),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Theme").items([
+                MenuItem::action("Morpho", UseMorpho).checked(chosen == AppTheme::Morpho),
+                MenuItem::action("Monarch", UseMonarch).checked(chosen == AppTheme::Monarch),
+            ])),
         ]),
     ]);
 }
@@ -94,6 +112,7 @@ mod tests {
         });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
+            window.press(shortcut!("t"), cx);
             assert!(window.try_find(("close-query", 2usize)).is_none());
 
             window.press(shortcut!("t"), cx);

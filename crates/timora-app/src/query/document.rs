@@ -27,7 +27,7 @@ use super::{
     BeautifyJson, highlight, json,
     kept::{About, KeptFile, KeptTab},
     kind::{Decided, Kind},
-    tab::{Notice, QueryTab, Target, picker},
+    tab::{Notice, Origin, QueryTab, Target, picker},
     text_file::{self, Outside, Stamp},
 };
 use crate::connections::{Connections, Problem};
@@ -140,7 +140,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut tab = Self::new(number, None, connections, window, cx);
+        let mut tab = Self::new(number, Origin::default(), connections, window, cx);
         let KeptTab { about, text, .. } = kept;
         tab.set_text(text.to_string(), window, cx);
         tab.document.id = about.id;

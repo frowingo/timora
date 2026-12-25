@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<mask id="brackets" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+<rect width="512" height="512" fill="white"/>
+<path d="M388,146 L434,184 L388,222" fill="none" stroke="black" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="matrix(-1 0 0 1 512 0)">
+<path d="M388,146 L434,184 L388,222" fill="none" stroke="black" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<ellipse cx="256" cy="172" rx="52" ry="20" fill="black"/>
+</mask>
+<g mask="url(#brackets)">
+<path fill="black" d="M324,226 C338,146 398,84 456,80 C492,78 502,112 494,156 C488,190 474,204 470,222 C464,254 432,274 394,276 C366,277 342,276 324,272 Z"/>
+<path fill="black" d="M324,290 C352,294 388,292 416,300 C448,310 456,340 444,372 C436,394 420,404 412,420 C402,440 372,444 354,420 C338,398 328,372 324,346 Z"/>
+<path d="M276,142 C282,108 300,84 332,74" fill="none" stroke="black" stroke-width="15" stroke-linecap="round"/>
+<g transform="matrix(-1 0 0 1 512 0)">
+<path fill="black" d="M324,226 C338,146 398,84 456,80 C492,78 502,112 494,156 C488,190 474,204 470,222 C464,254 432,274 394,276 C366,277 342,276 324,272 Z"/>
+<path fill="black" d="M324,290 C352,294 388,292 416,300 C448,310 456,340 444,372 C436,394 420,404 412,420 C402,440 372,444 354,420 C338,398 328,372 324,346 Z"/>
+<path d="M276,142 C282,108 300,84 332,74" fill="none" stroke="black" stroke-width="15" stroke-linecap="round"/>
+</g>
+<path fill="black" d="M204,172 A52,20 0 0 1 308,172 V234 A52,20 0 0 1 204,234 Z"/>
+<path fill="black" d="M204,250 A52,20 0 0 0 308,250 V312 A52,20 0 0 1 204,312 Z"/>
+<path fill="black" d="M204,328 A52,20 0 0 0 308,328 V390 A52,20 0 0 1 204,390 Z"/>
+</g>
+</svg>

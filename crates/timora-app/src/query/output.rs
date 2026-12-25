@@ -11,8 +11,9 @@ use gpui_kit::{
     Focusable as _, InteractiveElement as _, IntoElement, ListAlignment, ListState,
     ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, Window, anchored,
+    assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonGroup, ButtonVariants as _},
         h_flex,
@@ -24,7 +25,7 @@ use gpui_kit::{
     },
     deferred, div, list,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 use timora_core::{
     DriverError, ErrorKind, MESSAGE_LIMIT, MessageKind, QueryEvent, RESULT_LIMIT, RowCount,
@@ -151,6 +152,10 @@ impl Phase {
 }
 
 impl Output {
+    pub fn is_running(&self) -> bool {
+        matches!(self.status, Status::Running { .. })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.results.is_empty() && self.messages.is_empty()
     }
@@ -424,7 +429,10 @@ impl Output {
         };
         let table = table.read(cx);
         let part = match table.selected_cell() {
-            Some((row, column)) => table.delegate().part(Some(&[row]), Some(column)),
+            Some((row, column)) => {
+                let table = table.delegate();
+                table.part(Some(&[row]), ResultTable::data_column(column))
+            }
             None => table.delegate().part(Some(&table.selected_rows(cx)), None),
         };
         if part.len() == 0 {
@@ -567,8 +575,10 @@ impl Output {
         });
         TabBar::new("output-tabs")
             .underline()
-            .small()
-            .px_2()
+            .h(rems(2.375))
+            .flex_shrink_0()
+            .items_center()
+            .px_4()
             .menu(results > TABS_WITHOUT_MENU)
             .selected_index(selected)
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
@@ -736,11 +746,12 @@ impl Output {
                 }) if self.as_json => return json.clone().into_any_element(),
                 Some(ResultView { table, .. }) => {
                     let table = DataTable::new(table)
-                        .small()
+                        .with_size(px(28.))
                         .bordered(false)
                         .accessibility_label(format!("Result {}", index + 1));
                     return div()
                         .size_full()
+                        .text_sm()
                         .on_action(cx.listener(|this, _: &CopyResult, _, cx| {
                             this.copy(|part| part.to_clipboard(false), cx);
                         }))
@@ -799,14 +810,15 @@ impl Output {
             .into_any_element()
     }
 
-    /// How the run is going or went, for example `Completed · 3 rows · 0.52 s`.
-    fn summary(&self, cx: &App) -> Option<String> {
+    /// How the run is going or went, for example `Completed`, `3 rows` and
+    /// `0.52 s`.
+    pub fn summary(&self, cx: &App) -> Option<Vec<String>> {
         let (state, time) = match self.status {
             Status::Idle => return None,
             Status::Running {
                 phase: Phase::Connecting,
                 ..
-            } => return Some(Phase::Connecting.name().into()),
+            } => return Some(vec![Phase::Connecting.name().into()]),
             Status::Running { phase, since } => {
                 (phase.name(), format!("{} s", since.elapsed().as_secs()))
             }
@@ -814,15 +826,16 @@ impl Output {
         };
         let rows = self.items(cx).count(self.rows);
         let rows = match self.results.len() {
-            0 => String::new(),
-            1 => format!(" · {rows}"),
-            results => format!(" · {rows} in {results} results"),
+            0 => None,
+            1 => Some(rows),
+            results => Some(format!("{rows} in {results} results")),
         };
-        Some(format!("{state}{rows} · {time}"))
+        let parts = [Some(state.to_owned()), rows, Some(time)];
+        Some(parts.into_iter().flatten().collect())
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let summary = SharedString::from(self.summary(cx)?);
+    /// What of the result is not shown.
+    fn render_limit(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let limit = self.row_limit.map(|limit| {
             let text = limit_text(self.items(cx), limit);
             // The driver reads on, so that the statements that follow still run.
@@ -842,15 +855,12 @@ impl Output {
             )),
             false => limit,
         };
-        let label = match &limit {
-            Some(limit) => format!("{summary}. {limit}").into(),
-            None => summary.clone(),
-        };
+        let limit = SharedString::from(limit?.trim().to_owned());
         Some(
             h_flex()
-                .id("query-status")
+                .id("result-limit")
                 .role(gpui_kit::Role::Status)
-                .aria_label(label)
+                .aria_label(limit.clone())
                 .test_support()
                 .flex_shrink_0()
                 .px_3()
@@ -859,12 +869,9 @@ impl Output {
                 .text_xs()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .text_color(cx.theme().muted_foreground)
-                .when(matches!(self.status, Status::Running { .. }), |this| {
-                    this.child(Spinner::new().xsmall())
-                })
-                .child(summary)
-                .children(limit.map(|limit| div().text_color(cx.theme().warning).child(limit))),
+                .text_color(cx.theme().warning)
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child(limit),
         )
     }
 }
@@ -877,7 +884,7 @@ impl Render for Output {
             .children(self.render_export_progress(cx))
             .children(self.render_export_notice(cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
-            .children(self.render_status(cx))
+            .children(self.render_limit(cx))
             .children(self.cell_menu.as_ref().map(|menu| {
                 let place = anchored()
                     .position(menu.position)

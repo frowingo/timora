@@ -195,6 +195,19 @@ every open session stays where it is until the user reconnects
 - New tabs use the new details. Other changes, such as the name, are shown at
   once. A new password or default database is used by the next session.
 
+## Window and themes
+
+The look is described in `docs/design/README.md`. `Workspace` draws the title bar, the
+sidebar and the status bar; the rest belongs to `QueryPane`.
+
+- `theme.rs` loads the theme sets from `docs/design/themes`, which are compiled into
+  the app, and has the app's own colours (`theme::colors`). A test compares those with
+  `app-tokens.json`. No other module names a colour that is not in `cx.theme()`.
+- The mode follows the system. The theme is chosen in the menu View > Theme and kept in
+  `settings.json`, next to `connections.json`. A file that cannot be read means Morpho.
+- The menu bar is built again after a choice, because the theme in use has a mark.
+  There is no menu bar on Linux, so there the theme can only be set in the file.
+
 ## Explorer
 
 `Catalog` in `timora-app/src/explorer/catalog.rs` holds one open connection: its
@@ -205,7 +218,8 @@ into rows for the kit's tree, which draws only the visible ones.
   name shown: `Customers` in the default schema, `jobs.Job` in another.
 - The icons are in `icons.rs` and `timora-app/icons`. `icons::connection` picks
   the one of each product, so a new driver adds its own there. An SVG has one
-  colour, which the interface sets: green while connected.
+  colour, which the interface sets. A connected server has a dark icon with a green
+  dot, one that failed a red dot, and any other a grey icon.
 - "Open" in the menu of a collection, or a double click, opens a tab with a `find` on
   it and runs it.
 - A level loads when it is expanded and is kept until it is refreshed.
@@ -222,17 +236,21 @@ into rows for the kit's tree, which draws only the visible ones.
 - A lost connection is noticed at the next request, not while idle. What was
   expanded is loaded again after connecting again.
 - The label of a tree item is what a screen reader says, for example
-  `orders, ~1.2M rows`. `ListItem` has no role, so a label there is not read.
+  `orders, ~1,234,567 rows`. `ListItem` has no role, so a label there is not read.
 
 ## Queries
 
-`QueryPane` in `timora-app/src/query.rs` holds the tabs. A `QueryTab`
+`QueryPane` in `timora-app/src/query.rs` holds the tabs. There can be none, and then
+it shows the start screen (`query/start.rs`). A `QueryTab`
 (`query/tab.rs`) owns the text, the session and the run. `Output`
-(`query/output.rs`) shows the results, the messages and the status.
+(`query/output.rs`) shows the results, the messages and what the
+row limit left out. `RunStatus` (`query/status.rs`) shows the state of the active tab's
+run in the status bar of the window.
 
 - Each tab has its own session. It opens when a connection is chosen or at the
   first run, and stays open between runs, so temporary tables and transactions
-  survive. A new tab takes over the connection and database, not the session.
+  survive. A new tab takes over the connection and database, not the session. The
+  first one after the start screen takes over those of the last closed one.
 - The database shown is the one the server confirmed. Nothing can run while it
   is being changed.
 - With `Reach::Database`, another database means another session. The menu says
@@ -244,6 +262,8 @@ into rows for the kit's tree, which draws only the visible ones.
   cancellation. Only visible cells and messages are drawn, and a cell shows at
   most the first 300 characters.
 - Column names are on the left and numbers on the right.
+- The first column of the table on the screen has the numbers of the rows and is not
+  part of the result. `ResultTable::data_column` is the way from one to the other.
 - "Cancelling" is shown until the server confirms. While still connecting there
   is nothing to confirm, so the attempt is dropped.
 - When a session ends, the tab connects again once and says that temporary

@@ -1,7 +1,8 @@
 # Design
 
 How Timora should look: an icon, two themes and the frame of the main window.
-Nothing here is in the app yet. The steps are in [`docs/roadmap.md`](../roadmap.md),
+The themes, the window and the start screen are in the app. The icon, search and the
+activity bar are not. The steps are in [`docs/roadmap.md`](../roadmap.md),
 under "Interface design".
 
 The editable drawings are on a
@@ -72,7 +73,7 @@ Sizes are in pixels at the default font size. Use the kit's helpers in code.
 | Output | Header of 38 | Results, Messages and Export |
 | Status bar | 26 high | Filled with the colour of the theme |
 
-What differs from the app today:
+What was new compared with the app before:
 
 - **Connection state.** A connected server has a dark icon with a green dot, any other a
   grey icon without one. Not connected is normal, so it is not red. Red is for a
@@ -81,8 +82,15 @@ What differs from the app today:
   and how its last run went on the right. That replaces the line under the results. The
   message about the row limit stays with the results. The kit's `StatusBar` draws its
   text in `muted_foreground`, which is not readable here, so set the text colour.
-- **Start screen.** Shown when no tab is open. Today closing the last tab opens a new
-  one, so this changes behaviour. `⇧⌘N` for Add Connection is new.
+- **Start screen.** Shown when no tab is open, also after closing the last one. `⇧⌘N`
+  for Add Connection is new.
+
+The app differs from the pictures in these points:
+
+- Row counts are the server's estimates, so they keep their `~`: `~1,204,331`.
+- Each kind of database has its own icon, as the owner asked before, not the cylinder.
+- The strip of the kit that selects a row is left of the row numbers.
+- `Table | JSON` stands next to Export for documents.
 
 Not built yet, so leave each out until it works: search (`⌘P`), Files, History and
 Settings. An activity bar with one button has no use, so it comes with the second.
