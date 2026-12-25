@@ -416,10 +416,26 @@ async fn run_command(
                 events: events.clone(),
                 request: request.clone(),
             };
-            let mut output = QueryOutput::new(sink, query.row_limit);
+            let before = connection.current_database().map(str::to_owned);
+            if let Some(database) = &query.database
+                && before.as_ref() != Some(database)
+            {
+                connection.use_database(database, cancel).await?;
+            }
+            let mut output = QueryOutput::new(sink, &query);
             let result = connection.run_query(&query.text, &mut output, cancel).await;
             // Rows that came before an error are worth showing.
             let flushed = output.flush().await;
+            if let (Some(_), Some(before)) = (&query.database, before)
+                && connection.is_open()
+                && connection.current_database() != Some(&before)
+            {
+                // Also after a cancellation. If it fails, the event about the
+                // current database says so.
+                let _ = connection
+                    .use_database(&before, &CancellationToken::new())
+                    .await;
+            }
             result?;
             flushed?;
             Ok(Answer::QueryDone)

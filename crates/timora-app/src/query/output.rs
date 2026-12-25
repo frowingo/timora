@@ -7,10 +7,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, anchored,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    Focusable as _, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, anchored,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         alert::Alert,
@@ -67,12 +67,42 @@ struct CellMenu {
     _closed: Subscription,
 }
 
+/// A result and the file it should go to.
+#[derive(Clone)]
+pub struct ResultToExport {
+    /// Among the results of the run.
+    pub index: usize,
+    /// The rows that are loaded.
+    pub part: Part,
+    pub kind: FileKind,
+    /// A suggestion.
+    name: String,
+}
+
+/// The user wants a file with more rows than are loaded.
+pub struct ExportAll(pub ResultToExport);
+
+impl EventEmitter<ExportAll> for Output {}
+
+/// `None` if the user cancelled.
+pub type ExportEnd = Result<Option<Saved>, String>;
+
 /// Outlives the run, so that running another query does not stop it.
 #[derive(Default)]
 struct Export {
-    /// From the save dialog until the file is written.
-    running: Option<Task<()>>,
+    progress: Option<Exporting>,
     ended: Option<Result<Saved, String>>,
+    /// Writes rows that are loaded. The tab does it for all others.
+    task: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Exporting {
+    /// The user is choosing a file.
+    Choosing,
+    /// So many rows have arrived from the server.
+    Rows(usize),
+    Cancelling,
 }
 
 struct Message {
@@ -344,83 +374,85 @@ impl Output {
         .detach();
     }
 
-    /// Why the file will not have everything the query returned.
-    fn missing(&self, index: usize) -> Option<String> {
-        // Only the last result can be incomplete.
-        if index + 1 != self.results.len() {
-            return None;
-        }
-        if let Some(limit) = self.row_limit {
-            return Some(format!(
-                "The query returned more, but Timora loads only the first {} rows of a query. \
-                 The file will have the rows that are shown.",
-                count(limit)
-            ));
-        }
-        match self.status {
-            Status::Ended { how, .. } if how != COMPLETED => Some(
-                "The query did not finish, so rows may be missing. The file will have the rows \
-                 that are shown."
-                    .into(),
-            ),
-            _ => None,
-        }
-    }
-
+    /// Exports all rows of the shown result.
     fn start_export(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, table)) = self.shown_result() else {
             return;
         };
-        let part = table.read(cx).delegate().part(None, None);
         let name = match self.results.len() {
             1 => "Result".into(),
             _ => format!("Result {}", index + 1),
         };
-        let name = format!("{name}.{}", kind.extension());
-        let Some(missing) = self.missing(index) else {
-            self.choose_file(part, name, kind, cx);
-            return;
+        let what = ResultToExport {
+            index,
+            part: table.read(cx).delegate().part(None, None),
+            kind,
+            name: format!("{name}.{}", kind.extension()),
         };
-        let title = match part.len() {
-            1 => "Export only 1 row?".into(),
-            rows => SharedString::from(format!("Export only {} rows?", count(rows))),
-        };
+        // Only the last result can be incomplete.
+        let last = index + 1 == self.results.len();
+        match self.status {
+            _ if last && self.row_limit.is_some() => cx.emit(ExportAll(what)),
+            Status::Ended { how, .. } if last && how != COMPLETED => {
+                let why = "The query did not finish, so rows may be missing.";
+                self.confirm(what, why.into(), window, cx);
+            }
+            _ => self.export_loaded(what, cx),
+        }
+    }
+
+    /// Asks before exporting less than everything.
+    pub fn confirm(
+        &mut self,
+        what: ResultToExport,
+        why: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, part, name) = (this.clone(), part.clone(), name.clone());
+            let (this, what) = (this.clone(), what.clone());
             alert
-                .title(title.clone())
-                .description(missing.clone())
+                .title(format!("Export only {}?", row_count(what.part.len())))
+                .description(why.clone())
                 .show_cancel(true)
                 .ok_text("Export")
                 .on_ok(move |_, _, cx| {
                     // Fails only when the tab was closed.
-                    let _ = this.update(cx, |this, cx| {
-                        this.choose_file(part.clone(), name.clone(), kind, cx);
-                    });
+                    let _ = this.update(cx, |this, cx| this.export_loaded(what.clone(), cx));
                     true
                 })
         });
     }
 
-    fn choose_file(&mut self, part: Part, name: String, kind: FileKind, cx: &mut Context<Self>) {
-        let folder = dirs::document_dir().or_else(dirs::home_dir);
-        let chosen = cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&name));
-        self.export.ended = None;
-        self.export.running = Some(cx.spawn(async move |this, cx| {
+    /// Exports the rows that are loaded.
+    pub fn export_loaded(&mut self, what: ResultToExport, cx: &mut Context<Self>) {
+        let chosen = ask_for_path(&what, cx);
+        self.show_export(Exporting::Choosing, cx);
+        self.export.task = Some(cx.spawn(async move |this, cx| {
             let ended = match chosen.await {
-                Ok(Ok(Some(path))) => Some(write(part, path, kind, cx).await),
-                Ok(Err(error)) => Some(Err(format!("The save dialog did not open: {error}"))),
-                Ok(Ok(None)) | Err(_) => None,
+                Ok(Some(path)) => {
+                    let save = async move { export::save(&what.part, &path, what.kind) };
+                    cx.background_spawn(save).await.map(Some)
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
             };
-            let _ = this.update(cx, |this, cx| {
-                this.export = Export {
-                    running: None,
-                    ended,
-                };
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.end_export(ended, cx));
         }));
+    }
+
+    pub fn show_export(&mut self, progress: Exporting, cx: &mut Context<Self>) {
+        self.export.progress = Some(progress);
+        self.export.ended = None;
+        cx.notify();
+    }
+
+    pub fn end_export(&mut self, ended: ExportEnd, cx: &mut Context<Self>) {
+        self.export = Export {
+            ended: ended.transpose(),
+            ..Export::default()
+        };
         cx.notify();
     }
 
@@ -490,13 +522,13 @@ impl Output {
 
     fn render_export(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = matches!(self.status, Status::Running { .. });
-        let exporting = self.export.running.is_some();
+        let exporting = self.export.progress.is_some();
         let this = cx.weak_entity();
         Button::new("export-result")
             .ghost()
             .small()
             .label("Export")
-            .tooltip("Save this result as a file")
+            .tooltip("Save all rows of this result as a file")
             .dropdown_caret(true)
             .loading(exporting)
             .disabled(running || exporting || self.shown_result().is_none())
@@ -516,21 +548,35 @@ impl Output {
     /// How the last export ended.
     fn render_export_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (alert, label) = match self.export.ended.as_ref()? {
-            Ok(Saved { path, cut: 0 }) => {
-                let text = SharedString::from(format!("Exported to {}", path.display()));
-                (Alert::info("alert", text.clone()), text)
-            }
-            Ok(Saved { path, cut }) => {
-                let values = match cut {
-                    1 => "1 value was".into(),
-                    _ => format!("{} values were", count(*cut)),
+            Ok(saved) => {
+                let mut text = format!(
+                    "Exported {} to {}",
+                    row_count(saved.rows),
+                    saved.path.display()
+                );
+                if saved.sheets > 1 {
+                    text.push_str(&format!(
+                        ". They are on {} sheets, because an Excel sheet has room for 1,048,576 \
+                         rows.",
+                        saved.sheets
+                    ));
+                }
+                if saved.cut > 0 {
+                    let values = match saved.cut {
+                        1 => "1 value was".into(),
+                        cut => format!("{} values were", count(cut)),
+                    };
+                    text.push_str(&format!(
+                        ". {values} longer than a cell can be in Excel and had to be cut. A CSV \
+                         file has no such limit."
+                    ));
+                }
+                let text = SharedString::from(text);
+                let alert = match saved.cut {
+                    0 => Alert::info("alert", text.clone()),
+                    _ => Alert::warning("alert", text.clone()),
                 };
-                let text = SharedString::from(format!(
-                    "Exported to {}. {values} longer than a cell can be in Excel and had to be \
-                     cut. A CSV file has no such limit.",
-                    path.display()
-                ));
-                (Alert::warning("alert", text.clone()), text)
+                (alert, text)
             }
             Err(error) => {
                 let text = SharedString::from(error);
@@ -552,6 +598,31 @@ impl Output {
                     this.export.ended = None;
                     cx.notify();
                 }))),
+        )
+    }
+
+    fn render_export_progress(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let label = SharedString::from(match self.export.progress? {
+            Exporting::Choosing => return None,
+            Exporting::Rows(rows) => format!("Exporting all rows · {} so far", count(rows)),
+            Exporting::Cancelling => "Cancelling the export".into(),
+        });
+        Some(
+            h_flex()
+                .id("export-progress")
+                .role(gpui_kit::Role::Status)
+                .aria_label(label.clone())
+                .test_support()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .text_xs()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().xsmall())
+                .child(label),
         )
     }
 
@@ -683,6 +754,7 @@ impl Render for Output {
         v_flex()
             .size_full()
             .child(self.render_tabs(cx))
+            .children(self.render_export_progress(cx))
             .children(self.render_export_notice(cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
             .children(self.render_status(cx))
@@ -700,17 +772,30 @@ pub fn copy_menu(menu: PopupMenu) -> PopupMenu {
         .menu("Copy with Column Names", Box::new(CopyWithNames))
 }
 
-async fn write(
-    part: Part,
-    path: PathBuf,
-    kind: FileKind,
-    cx: &mut gpui_kit::AsyncApp,
-) -> Result<Saved, String> {
-    cx.background_spawn(async move { export::save(&part, &path, kind) })
-        .await
+/// Shows the save dialog. The answer is `None` if the user closed it.
+pub fn ask_for_path(
+    what: &ResultToExport,
+    cx: &App,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
+    let folder = dirs::document_dir().or_else(dirs::home_dir);
+    let chosen = cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&what.name));
+    async move {
+        match chosen.await {
+            Ok(Ok(path)) => Ok(path),
+            Ok(Err(error)) => Err(format!("The save dialog did not open: {error}")),
+            Err(_) => Ok(None),
+        }
+    }
 }
 
-fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
+pub fn row_count(rows: usize) -> String {
+    match rows {
+        1 => "1 row".into(),
+        _ => format!("{} rows", count(rows)),
+    }
+}
+
+pub fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
     let code = code.map(|code| format!(" {code}"));
     let line = line.map(|line| format!(", line {line}"));
     format!(

@@ -157,6 +157,8 @@ pub struct FakeState {
     pub failing: HashMap<String, String>,
     /// The next request finds the connection gone.
     pub cut: bool,
+    /// How often a query ran that changes something.
+    pub changes: usize,
     /// The server is gone for new connections as well.
     pub down: bool,
     pub asked: Vec<String>,
@@ -199,6 +201,11 @@ impl Driver for FakeDriver {
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
         }
+    }
+
+    /// `change` counts how often it ran.
+    fn only_reads(&self, query: &str) -> bool {
+        !query.contains("change")
     }
 
     async fn connect(
@@ -416,6 +423,17 @@ impl Connection for FakeConnection {
                     let line = u32::try_from(index + 1).ok();
                     let error = DriverError::new(ErrorKind::Server, rest);
                     output.message(DriverError { line, ..error }.into()).await?;
+                }
+                "change" => {
+                    let mut state = self.state.lock().unwrap();
+                    state.changes += 1;
+                }
+                // Returns another column every time.
+                "changes" => {
+                    let changes = self.state.lock().unwrap().changes;
+                    output
+                        .start_table(vec![column(&changes.to_string())])
+                        .await?;
                 }
                 "wait" => {
                     output.flush().await?;

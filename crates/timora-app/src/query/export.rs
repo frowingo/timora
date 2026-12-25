@@ -2,25 +2,29 @@
 
 use std::{
     ffi::OsStr,
+    fmt::Display,
     fs,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet, XlsxError};
+use tempfile::NamedTempFile;
 use timora_core::{RowCount, Value};
 
 use super::result::{Part, full, quoted};
 
-/// What fits in one sheet, without the row of names.
-const EXCEL_ROWS: usize = 1_048_575;
+/// What fits in one sheet, with the row of names.
+const EXCEL_ROWS: usize = 1_048_576;
 const EXCEL_COLUMNS: usize = 16_384;
 /// The longest text of a cell, in UTF-16 units.
 const EXCEL_TEXT: usize = 32_767;
 /// The digits of a number that Excel keeps.
 const EXCEL_DIGITS: usize = 15;
-/// The widest a column starts, in pixels.
-const EXCEL_WIDTH: u32 = 400;
+/// The rows that decide how wide a column starts, and the limits in characters.
+const MEASURED_ROWS: usize = 200;
+const MIN_WIDTH: usize = 6;
+const MAX_WIDTH: usize = 55;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -40,56 +44,184 @@ impl FileKind {
 #[derive(Debug)]
 pub struct Saved {
     pub path: PathBuf,
+    pub rows: usize,
+    /// More than one if they did not fit in one Excel sheet.
+    pub sheets: usize,
     /// Values that were longer than Excel allows.
     pub cut: usize,
 }
 
-/// Writes the file next to its place first and then moves it there, so that a
-/// failure leaves an existing file as it was. Waits for the disk, so it must
-/// not run on the UI thread. Errors are meant for the user.
+/// Writes all rows of `part`. See [`Writer`].
 pub fn save(part: &Part, chosen: &Path, kind: FileKind) -> Result<Saved, String> {
-    let extension = OsStr::new(kind.extension());
-    let complete = chosen
-        .extension()
-        .is_some_and(|found| found.eq_ignore_ascii_case(extension));
-    let mut path = chosen.to_owned();
-    if !complete {
-        // Not `with_extension`, which would replace the end of `sales.2024`.
-        path.as_mut_os_string().push(".");
-        path.as_mut_os_string().push(extension);
-    }
-    let failed = |error: String| format!("Couldn’t write {}: {error}", path.display());
-
-    // The dialog asked about replacing the file that was chosen, not this one.
-    if !complete && path.exists() {
-        return Err(failed("it already exists.".into()));
-    }
-    // Moving a file to its place would ignore that it is protected.
-    if fs::metadata(&path).is_ok_and(|found| found.permissions().readonly()) {
-        return Err(failed("it is read-only.".into()));
-    }
-    // Keeps a link and changes the file it leads to.
-    let place = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-
-    let mut file = temporary_file(&place).map_err(|error| failed(error.to_string()))?;
-    let cut = match kind {
-        FileKind::Csv => write_csv(part, &mut file).map(|()| 0).map_err(text_of),
-        FileKind::Excel => write_excel(part, &mut file),
-    }
-    .map_err(failed)?;
-    file.as_file()
-        .sync_all()
-        .map_err(|error| failed(error.to_string()))?;
-    file.persist(&place)
-        .map_err(|error| failed(error.error.to_string()))?;
-    Ok(Saved { path, cut })
+    let mut writer = Writer::new(&part.names, chosen, kind)?;
+    writer.add(part.rows())?;
+    writer.complete()?.put_in_place()
 }
 
-fn text_of(error: io::Error) -> String {
+/// Writes a file next to its place first. Only [`Complete::put_in_place`] moves
+/// it there, so an existing file stays as it was if anything fails before, and
+/// dropping this leaves nothing behind.
+///
+/// The memory it needs does not grow with the number of rows. All methods wait
+/// for the disk, so they must not run on the UI thread. Errors are meant for
+/// the user.
+pub struct Writer {
+    path: PathBuf,
+    place: Place,
+    names: Vec<String>,
+    rows: usize,
+    contents: Contents,
+}
+
+struct Place {
+    path: PathBuf,
+    /// The user was not asked about replacing a file here.
+    must_be_free: bool,
+}
+
+enum Contents {
+    Csv(BufWriter<NamedTempFile>),
+    Excel(Box<Book>, NamedTempFile),
+}
+
+/// A file with all of its contents, not in its place yet.
+pub struct Complete {
+    file: NamedTempFile,
+    place: Place,
+    saved: Saved,
+}
+
+impl Writer {
+    pub fn new(names: &[String], chosen: &Path, kind: FileKind) -> Result<Self, String> {
+        let extension = OsStr::new(kind.extension());
+        let complete = chosen
+            .extension()
+            .is_some_and(|found| found.eq_ignore_ascii_case(extension));
+        let mut path = chosen.to_owned();
+        if !complete {
+            // Not `with_extension`, which would replace the end of `sales.2024`.
+            path.as_mut_os_string().push(".");
+            path.as_mut_os_string().push(extension);
+        }
+
+        // The dialog asked about replacing the file that was chosen, not this one.
+        if !complete && path.exists() {
+            return Err(failed(&path, "it already exists."));
+        }
+        // Moving a file to its place would ignore that it is protected.
+        if fs::metadata(&path).is_ok_and(|found| found.permissions().readonly()) {
+            return Err(failed(&path, "it is read-only."));
+        }
+        let place = Place {
+            // Keeps a link and changes the file it leads to.
+            path: fs::canonicalize(&path).unwrap_or_else(|_| path.clone()),
+            must_be_free: !complete,
+        };
+        let contents = Contents::new(names, &place.path, kind);
+        Ok(Self {
+            contents: contents.map_err(|error| failed(&path, &error))?,
+            path,
+            place,
+            names: names.to_vec(),
+            rows: 0,
+        })
+    }
+
+    pub fn add<'a>(&mut self, rows: impl Iterator<Item = &'a [Value]>) -> Result<(), String> {
+        for row in rows {
+            let written = match &mut self.contents {
+                Contents::Csv(file) => {
+                    write_csv_line(file, row.iter().map(csv_cell)).map_err(text_of)
+                }
+                Contents::Excel(book, _) => book.add(&self.names, row).map_err(text_of),
+            };
+            written.map_err(|error| failed(&self.path, &error))?;
+            self.rows += 1;
+        }
+        Ok(())
+    }
+
+    pub fn complete(self) -> Result<Complete, String> {
+        let (sheets, cut) = match &self.contents {
+            Contents::Csv(_) => (1, 0),
+            Contents::Excel(book, _) => (book.sheets, book.cut),
+        };
+        let file = self.contents.complete();
+        Ok(Complete {
+            file: file.map_err(|error| failed(&self.path, &error))?,
+            place: self.place,
+            saved: Saved {
+                path: self.path,
+                rows: self.rows,
+                sheets,
+                cut,
+            },
+        })
+    }
+}
+
+impl Complete {
+    pub fn put_in_place(self) -> Result<Saved, String> {
+        let moved = match self.place.must_be_free {
+            true => self.file.persist_noclobber(&self.place.path),
+            false => self.file.persist(&self.place.path),
+        };
+        match moved {
+            Ok(_) => Ok(self.saved),
+            Err(error) => Err(failed(&self.saved.path, &error.error.to_string())),
+        }
+    }
+}
+
+impl Contents {
+    fn new(names: &[String], place: &Path, kind: FileKind) -> Result<Self, String> {
+        let folder = place.parent().unwrap_or(Path::new("."));
+        let file = temporary_file(folder).map_err(text_of)?;
+        match kind {
+            FileKind::Csv => {
+                let mut file = BufWriter::new(file);
+                // Without this mark Excel does not read the file as UTF-8.
+                file.write_all("\u{feff}".as_bytes()).map_err(text_of)?;
+                let names = names.iter().map(|name| csv_text(name));
+                write_csv_line(&mut file, names).map_err(text_of)?;
+                Ok(Self::Csv(file))
+            }
+            FileKind::Excel if names.len() > EXCEL_COLUMNS => Err(format!(
+                "an Excel sheet has room for {} columns. Export to CSV instead.",
+                RowCount::Exact(EXCEL_COLUMNS as u64),
+            )),
+            FileKind::Excel => {
+                let book = Book::new(names, folder).map_err(text_of)?;
+                Ok(Self::Excel(Box::new(book), file))
+            }
+        }
+    }
+
+    fn complete(self) -> Result<NamedTempFile, String> {
+        let file = match self {
+            Self::Csv(file) => file
+                .into_inner()
+                .map_err(|error| error.error().to_string())?,
+            Self::Excel(mut book, mut file) => {
+                book.set_widths().map_err(text_of)?;
+                book.workbook.save_to_writer(&mut file).map_err(text_of)?;
+                file
+            }
+        };
+        file.as_file().sync_all().map_err(text_of)?;
+        Ok(file)
+    }
+}
+
+fn failed(path: &Path, error: &str) -> String {
+    format!("Couldn’t write {}: {error}", path.display())
+}
+
+fn text_of(error: impl Display) -> String {
     error.to_string()
 }
 
-fn temporary_file(place: &Path) -> io::Result<tempfile::NamedTempFile> {
+fn temporary_file(folder: &Path) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".timora-");
     // As for any new file, instead of only for this user.
@@ -98,18 +230,7 @@ fn temporary_file(place: &Path) -> io::Result<tempfile::NamedTempFile> {
         use std::os::unix::fs::PermissionsExt as _;
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    builder.tempfile_in(place.parent().unwrap_or(Path::new(".")))
-}
-
-fn write_csv(part: &Part, file: impl Write) -> io::Result<()> {
-    let mut file = BufWriter::new(file);
-    // Without this mark Excel does not read the file as UTF-8.
-    file.write_all("\u{feff}".as_bytes())?;
-    write_csv_line(&mut file, part.names.iter().map(|name| csv_text(name)))?;
-    for row in part.rows() {
-        write_csv_line(&mut file, row.iter().map(csv_cell))?;
-    }
-    file.flush()
+    builder.tempfile_in(folder)
 }
 
 fn write_csv_line(file: &mut impl Write, cells: impl Iterator<Item = String>) -> io::Result<()> {
@@ -137,62 +258,111 @@ fn csv_text(text: &str) -> String {
     }
 }
 
-/// Returns how many values were too long for a cell.
-fn write_excel(part: &Part, file: impl Write + Send) -> Result<usize, String> {
-    if part.len() > EXCEL_ROWS || part.names.len() > EXCEL_COLUMNS {
-        return Err(format!(
-            "an Excel sheet has room for {} rows and {} columns. Export to CSV instead.",
-            RowCount::Exact(EXCEL_ROWS as u64),
-            RowCount::Exact(EXCEL_COLUMNS as u64),
-        ));
-    }
-    let mut workbook = Workbook::new();
-    let cut = fill_sheet(workbook.add_worksheet(), part).map_err(|error| error.to_string())?;
-    workbook
-        .save_to_writer(file)
-        .map_err(|error| error.to_string())?;
-    Ok(cut)
+/// An Excel file that continues on another sheet when one is full. Its rows are
+/// in a temporary file until it is saved.
+struct Book {
+    workbook: Workbook,
+    sheets: usize,
+    /// Rows in the last sheet, with the names.
+    rows: usize,
+    /// How many rows a sheet takes, with the names.
+    room: usize,
+    /// The characters in the longest of the first values of each column.
+    widths: Vec<usize>,
+    cut: usize,
 }
 
-fn fill_sheet(sheet: &mut Worksheet, part: &Part) -> Result<usize, XlsxError> {
-    let mut cut = 0;
-    let bold = Format::new().set_bold();
-    for (name, column) in part.names.iter().zip(0..) {
-        let (name, is_cut) = excel_text(name);
-        cut += usize::from(is_cut);
-        sheet.write_string_with_format(0, column, name, &bold)?;
+impl Book {
+    fn new(names: &[String], folder: &Path) -> Result<Self, XlsxError> {
+        let mut workbook = Workbook::new();
+        // Where there has to be enough space anyway.
+        workbook.set_tempdir(folder)?;
+        let mut book = Self {
+            workbook,
+            sheets: 0,
+            rows: 0,
+            room: EXCEL_ROWS,
+            widths: names.iter().map(|name| name.chars().count()).collect(),
+            cut: 0,
+        };
+        book.start_sheet(names)?;
+        Ok(book)
     }
-    for (row, number) in part.rows().zip(1..) {
-        for (value, column) in row.iter().zip(0..) {
-            match excel_cell(value) {
-                Cell::Empty => {}
-                Cell::Bool(value) => {
-                    sheet.write_boolean(number, column, value)?;
-                }
-                Cell::Number(value, None) => {
-                    sheet.write_number(number, column, value)?;
-                }
-                Cell::Number(value, Some(format)) => {
-                    let format = Format::new().set_num_format(format);
-                    sheet.write_number_with_format(number, column, value, &format)?;
-                }
-                Cell::Date(value, format) => {
-                    let format = Format::new().set_num_format(format);
-                    sheet.write_datetime_with_format(number, column, &value, &format)?;
-                }
-                Cell::Text(text) => {
-                    let (text, is_cut) = excel_text(&text);
-                    cut += usize::from(is_cut);
-                    // Always text, also when it looks like a formula or a link.
-                    sheet.write_string(number, column, text)?;
-                }
+
+    fn start_sheet(&mut self, names: &[String]) -> Result<(), XlsxError> {
+        let sheet = self.workbook.add_worksheet_with_constant_memory()?;
+        let bold = Format::new().set_bold();
+        for (name, column) in names.iter().zip(0..) {
+            let (name, is_cut) = excel_text(name);
+            self.cut += usize::from(is_cut && self.sheets == 0);
+            sheet.write_string_with_format(0, column, name, &bold)?;
+        }
+        sheet.set_freeze_panes(1, 0)?;
+        self.sheets += 1;
+        self.rows = 1;
+        Ok(())
+    }
+
+    fn add(&mut self, names: &[String], row: &[Value]) -> Result<(), XlsxError> {
+        if self.rows == self.room {
+            self.start_sheet(names)?;
+        }
+        if self.sheets == 1 && self.rows <= MEASURED_ROWS {
+            for (width, value) in self.widths.iter_mut().zip(row) {
+                *width = (*width).max(full(value).chars().take(MAX_WIDTH).count());
             }
         }
+        let sheet = self.workbook.worksheet_from_index(self.sheets - 1)?;
+        let number = u32::try_from(self.rows).map_err(|_| XlsxError::RowColumnLimitError)?;
+        for (value, column) in row.iter().zip(0..) {
+            self.cut += usize::from(write_cell(sheet, number, column, value)?);
+        }
+        self.rows += 1;
+        Ok(())
     }
-    sheet.set_freeze_panes(1, 0)?;
-    sheet.set_autofit_max_width(EXCEL_WIDTH);
-    sheet.autofit();
-    Ok(cut)
+
+    fn set_widths(&mut self) -> Result<(), XlsxError> {
+        for sheet in self.workbook.worksheets_mut() {
+            for (width, column) in self.widths.iter().zip(0..) {
+                let width = (*width).clamp(MIN_WIDTH, MAX_WIDTH) + 2;
+                sheet.set_column_width(column, u32::try_from(width).unwrap_or(u32::MAX))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns whether the value was too long and had to be cut.
+fn write_cell(
+    sheet: &mut Worksheet,
+    row: u32,
+    column: u16,
+    value: &Value,
+) -> Result<bool, XlsxError> {
+    match excel_cell(value) {
+        Cell::Empty => {}
+        Cell::Bool(value) => {
+            sheet.write_boolean(row, column, value)?;
+        }
+        Cell::Number(value, None) => {
+            sheet.write_number(row, column, value)?;
+        }
+        Cell::Number(value, Some(format)) => {
+            let format = Format::new().set_num_format(format);
+            sheet.write_number_with_format(row, column, value, &format)?;
+        }
+        Cell::Date(value, format) => {
+            let format = Format::new().set_num_format(format);
+            sheet.write_datetime_with_format(row, column, &value, &format)?;
+        }
+        Cell::Text(text) => {
+            let (text, is_cut) = excel_text(&text);
+            // Always text, also when it looks like a formula or a link.
+            sheet.write_string(row, column, text)?;
+            return Ok(is_cut);
+        }
+    }
+    Ok(false)
 }
 
 /// Cuts text that is too long and returns whether it did.
@@ -474,6 +644,53 @@ mod tests {
         let error = save(&wide, &folder.path().join("a.xlsx"), FileKind::Excel).unwrap_err();
         assert!(error.contains("16,384 columns. Export to CSV"), "{error}");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn more_rows_than_fit_continue_on_another_sheet() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.xlsx");
+        let mut writer = Writer::new(&["id".into()], &path, FileKind::Excel).unwrap();
+        let Contents::Excel(book, _) = &mut writer.contents else {
+            panic!("not an Excel file")
+        };
+        assert_eq!(book.room, 1_048_576);
+        book.room = 3;
+        let rows: Vec<_> = (1..=5).map(|id| [Value::Int(id)]).collect();
+        writer.add(rows.iter().map(|row| &row[..])).unwrap();
+        // Nothing is there before it is complete.
+        assert!(!path.exists());
+        let saved = writer.complete().unwrap().put_in_place().unwrap();
+
+        assert_eq!((saved.rows, saved.sheets), (5, 3));
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        let sheets = book.worksheets().into_iter().map(|(_, sheet)| {
+            let rows = sheet.rows().map(|row| row[0].to_string());
+            rows.collect::<Vec<_>>()
+        });
+        let sheets: Vec<_> = sheets.collect();
+        assert_eq!(
+            sheets,
+            [vec!["id", "1", "2"], vec!["id", "3", "4"], vec!["id", "5"]]
+        );
+    }
+
+    #[test]
+    fn an_unfinished_file_leaves_nothing_behind() {
+        for kind in [FileKind::Csv, FileKind::Excel] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(format!("a.{}", kind.extension()));
+            fs::write(&path, "old").unwrap();
+            let start = || {
+                let mut writer = Writer::new(&["id".into()], &path, kind).unwrap();
+                writer.add([&[Value::Int(1)][..]].into_iter()).unwrap();
+                writer
+            };
+            drop(start());
+            drop(start().complete().unwrap());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]

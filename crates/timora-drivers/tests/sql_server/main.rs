@@ -112,6 +112,72 @@ impl Outcome {
     }
 }
 
+/// The number of rows is well past the usual limit and the queue.
+const MANY: i64 = 50_000;
+
+#[tokio::test]
+async fn one_result_can_be_read_completely() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    database.run("CREATE TABLE #kept (id int)").await;
+    database
+        .run("INSERT #kept SELECT value FROM GENERATE_SERIES(1, 50000)")
+        .await;
+
+    // Among other results, on another database, with the same session.
+    let query = "SELECT 'other' AS a; PRINT DB_NAME()
+GO
+SELECT id FROM #kept ORDER BY id; SELECT 'last' AS b";
+    let request = QueryRequest::complete(query, 1, Some("tempdb".into()));
+    let request = database.session.run_query(request);
+    let outcome = database.finish(&request).await;
+
+    assert_eq!(outcome.result, Ok(Answer::QueryDone));
+    let rows = outcome.rows();
+    assert!(
+        rows.into_iter()
+            .eq((1..=MANY).map(|id| vec![Value::Int(id)]))
+    );
+    let tables = |event: &&QueryEvent| matches!(event, QueryEvent::TableStarted(_));
+    assert_eq!(outcome.output.iter().filter(tables).count(), 1);
+    assert!(outcome.messages().contains(&info("tempdb")));
+
+    assert_eq!(database.current.as_deref(), Some("master"));
+    assert_eq!(
+        database.rows("SELECT DB_NAME()").await,
+        [[Value::Text("master".into())]]
+    );
+}
+
+#[tokio::test]
+async fn reading_a_complete_result_can_be_cancelled() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    database.run("CREATE TABLE #kept (id int)").await;
+
+    let endless = "SELECT a.object_id FROM sys.all_objects a, sys.all_objects b, sys.all_objects c";
+    let request = QueryRequest::complete(endless, 0, Some("tempdb".into()));
+    let request = database.session.run_query(request);
+    let mut rows = 0;
+    while rows <= 5_000 {
+        if let EventKind::Query(QueryEvent::Rows(batch)) = database.next().await.unwrap().kind {
+            rows += batch.len();
+        }
+    }
+    request.cancel();
+    assert_eq!(
+        database.finish(&request).await.error().kind,
+        ErrorKind::Cancelled
+    );
+
+    // The session is as it was.
+    assert_eq!(database.number("SELECT COUNT(*) FROM #kept").await, 0);
+    assert_eq!(
+        database.rows("SELECT DB_NAME()").await,
+        [[Value::Text("master".into())]]
+    );
+}
+
 fn info(text: &str) -> ServerMessage {
     ServerMessage::info(text)
 }

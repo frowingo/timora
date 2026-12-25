@@ -1,6 +1,7 @@
 //! Open queries, in tabs.
 
 mod export;
+mod export_all;
 mod output;
 mod result;
 mod tab;

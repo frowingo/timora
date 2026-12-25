@@ -2,7 +2,7 @@ use std::{mem, time::Duration};
 
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Column, Document, DriverError, Row, bridge::EventSink};
+use crate::{Column, Document, DriverError, QueryRequest, Row, bridge::EventSink};
 
 /// The most messages delivered for one query. A loop that prints must not fill
 /// the memory of the app.
@@ -101,6 +101,9 @@ pub struct QueryOutput {
     rows: usize,
     messages: usize,
     results: usize,
+    only_result: Option<usize>,
+    /// The current result is not wanted.
+    skipping: bool,
 }
 
 enum Batch {
@@ -109,15 +112,17 @@ enum Batch {
 }
 
 impl QueryOutput {
-    pub(crate) fn new(sink: EventSink, row_limit: usize) -> Self {
+    pub(crate) fn new(sink: EventSink, query: &QueryRequest) -> Self {
         Self {
             sink,
             batch: Batch::Rows(Vec::new()),
             batch_due: None,
-            row_limit,
+            row_limit: query.row_limit,
             rows: 0,
             messages: 0,
             results: 0,
+            only_result: query.only_result,
+            skipping: false,
         }
     }
 
@@ -214,12 +219,16 @@ impl QueryOutput {
         if self.results == RESULT_LIMIT + 1 {
             self.sink.query(QueryEvent::ResultLimitReached).await?;
         }
-        Ok(self.results <= RESULT_LIMIT)
+        self.skipping = self.results > RESULT_LIMIT
+            || self
+                .only_result
+                .is_some_and(|wanted| wanted + 1 != self.results);
+        Ok(!self.skipping)
     }
 
     /// Counts a row and reports the limit when the first one is over it.
     async fn admit(&mut self) -> Result<bool, Interrupted> {
-        if self.row_limit_reached() || self.results > RESULT_LIMIT {
+        if self.row_limit_reached() || self.skipping {
             return Ok(false);
         }
         self.rows += 1;

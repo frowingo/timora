@@ -31,7 +31,7 @@ simple queries without the app ever freezing.
 - [x] Split a script at `GO`
 - [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
 - [x] Copy cells and rows from a result
-- [x] Export a result to Excel or CSV
+- [x] Export all rows of a result to Excel or CSV, also past the row limit
 - [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
   statement loses its colours
 - [ ] Ask before closing a tab that has text in it (it is lost today)
@@ -54,5 +54,5 @@ simple queries without the app ever freezing.
 
 ## Later
 
-Editing rows, autocomplete, exporting more rows than are loaded, query history, Redis, Entra ID sign-in,
+Editing rows, autocomplete, query history, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

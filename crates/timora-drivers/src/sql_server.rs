@@ -3,6 +3,7 @@
 mod batches;
 mod catalog;
 mod messages;
+mod reads;
 mod value;
 
 use std::time::Duration;
@@ -46,6 +47,10 @@ impl Driver for SqlServer {
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
         }
+    }
+
+    fn only_reads(&self, query: &str) -> bool {
+        reads::only_reads(query)
     }
 
     async fn connect(

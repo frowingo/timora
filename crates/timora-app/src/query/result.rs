@@ -37,13 +37,7 @@ pub struct ResultTable {
 
 impl ResultTable {
     pub fn new(columns: Vec<timora_core::Column>) -> Self {
-        let names: Vec<_> = columns
-            .into_iter()
-            .map(|column| match column.name.is_empty() {
-                true => "(No column name)".into(),
-                false => column.name,
-            })
-            .collect();
+        let names = column_names(columns);
         let columns = names.iter().enumerate().map(|(index, name)| {
             let name = one_line(name);
             let width = width(name.chars().count());
@@ -122,6 +116,14 @@ impl ResultTable {
     fn value(&self, row: usize, column: usize) -> Option<&Value> {
         self.rows.get(row)?.get(column)
     }
+}
+
+pub fn column_names(columns: Vec<timora_core::Column>) -> Vec<String> {
+    let names = columns.into_iter().map(|column| match column.name {
+        name if name.is_empty() => "(No column name)".into(),
+        name => name,
+    });
+    names.collect()
 }
 
 /// Cells of a result with their column names, for use outside the interface.

@@ -12,8 +12,9 @@ crate.
 writes text as text, refuses what Excel does not allow, and escapes characters
 that would make a damaged file.
 
-**Cost.** It builds the whole sheet in memory. That is fine for the rows Timora
-loads. It cannot change an existing file, which we do not need.
+**Cost.** Its "constant memory" mode, which we use so that a file can have
+millions of rows, needs the space of the unpacked sheets in the folder of the
+file while it works. It cannot measure columns, so we set their widths from the
+first rows. The library cannot change an existing file, which we do not need.
 
-**Revisit if** exporting should cover more rows than are loaded. The library has
-a mode that writes while rows arrive.
+**Revisit if** it is no longer maintained.

@@ -147,14 +147,35 @@ into rows for the kit's tree, which draws only the visible ones.
 
 ### Copying and exporting
 
-`ResultTable::part` returns some or all cells of a result. Copying and exporting
-work with that in the background, with the full values and not what a cell shows.
-Both use only the rows that are loaded and never run the query again. If the row
-limit was reached or the query did not finish, the user is asked before exporting.
+`ResultTable::part` returns some or all loaded cells of a result, with the full
+values and not what a cell shows. Copying uses only that.
+
+An export has all rows. If they are loaded, they are written without the server.
+If the row limit was reached, `query/export_all.rs` runs the query again:
+
+- It sends the text and the database of the run, not what the editor holds now,
+  on the same session, so temporary tables work. If that session has ended, only
+  the loaded rows can be exported, and the user is asked.
+- It does so unasked only if `Driver::only_reads` is certain that the script
+  changes nothing. Otherwise the user chooses between running it again, exporting
+  the loaded rows, and cancelling. See
+  [decision 8](decisions/0008-exporting-all-rows.md).
+- `QueryRequest::complete` delivers one result without a row limit. The rows go
+  through the event loop of the tab into a bounded channel and to the disk, so a
+  slow disk slows down the server and memory stays flat. The table on screen does
+  not change.
+- Nothing else runs on the session meanwhile. "Cancel" stops the export on the
+  server. An error of any batch, a missing result or other columns than before
+  end it.
+
+After a query that failed or was cancelled before the limit, the user is asked
+whether to export the rows that arrived.
 
 - Rows are copied as tab-separated text. A single cell is copied as it is.
 - `query/export.rs` writes to a temporary file in the same folder and then moves
-  it into place, so a failure leaves an existing file as it was.
+  it into place, so a failure or a cancellation leaves an existing file as it was
+  and nothing else behind. Only if the app itself is killed, a file whose name
+  starts with `.timora-` can stay.
 - CSV has commas, UTF-8 with a byte order mark, which Excel needs, and the names
   in the first row. Excel in a region with a decimal comma, such as Turkey,
   expects semicolons and may show each row in one cell when opening the file with
@@ -163,6 +184,8 @@ limit was reached or the query did not finish, the user is asked before exportin
   something: more than 15 digits, more than three decimal places of a second, an
   offset, a year before 1900. Text never becomes a formula. A value longer than
   32,767 characters is cut and the user is told.
+- After 1,048,576 rows with the names an Excel file continues on another sheet,
+  and the user is told. More than 16,384 columns are an error.
 - Text such as `=1+1` is written to CSV and the clipboard unchanged, so Excel
   takes it for a formula there.
 

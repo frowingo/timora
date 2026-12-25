@@ -21,6 +21,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 timora-core.workspace = true
 timora-drivers.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]
@@ -28,7 +29,7 @@ async-trait.workspace = true
 calamine.workspace = true
 csv.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 tokio-util.workspace = true
 
 [lints]
