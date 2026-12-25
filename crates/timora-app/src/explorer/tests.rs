@@ -499,3 +499,39 @@ async fn create_shop(server: &timora_core::ConnectionOptions) {
     )
     .await;
 }
+
+#[gpui_kit::test]
+fn an_open_connection_stays_on_the_old_server_until_it_reconnects(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup("server", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
+
+    ui.choose(&saved, "Edit…", cx);
+    ui.fill("connection-host", "other", cx);
+    ui.click("save-connection", cx);
+    ui.wait_for_rows(&["other (old details), connected", "archive", "shop"], cx);
+    assert!(ui.has("explorer-outdated", cx));
+    assert_eq!(setup.driver.state().host.as_deref(), Some("server"));
+
+    ui.choose(&saved, "Reconnect", cx);
+    ui.wait_for_rows(&["other, connected", "archive", "shop"], cx);
+    assert!(!ui.has("explorer-outdated", cx));
+    assert_eq!(setup.driver.state().host.as_deref(), Some("other"));
+}
+
+#[gpui_kit::test]
+fn a_lost_connection_comes_back_with_the_new_details(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup("server", cx);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
+    ui.choose(&saved, "Edit…", cx);
+    ui.fill("connection-host", "other", cx);
+    ui.click("save-connection", cx);
+
+    setup.driver.state().cut = true;
+    ui.click_row("shop", cx);
+    ui.wait_for_rows(&["other", "Connection lost"], cx);
+    ui.choose(&saved, "Connect", cx);
+    ui.wait_for_rows(&["other, connected", "archive", "shop"], cx);
+    assert_eq!(setup.driver.state().host.as_deref(), Some("other"));
+}

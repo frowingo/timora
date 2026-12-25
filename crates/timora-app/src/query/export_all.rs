@@ -16,7 +16,7 @@ use timora_core::{
 use tokio::sync::mpsc;
 
 use super::{
-    export::{Complete, Writer},
+    export::{Complete, Unfinished, Writer},
     output::{ExportEnd, Exporting, ResultToExport, ask_for_path, row_count, source},
     result::column_names,
     tab::QueryTab,
@@ -136,14 +136,16 @@ impl QueryTab {
         let (index, names) = (*index, part.names.clone());
         let chosen = ask_for_path(&what, cx);
         let file_names = names.clone();
+        let unfinished = cx.default_global::<Unfinished>().clone();
         let task = cx.spawn(async move |this, cx| {
             let ended = async {
                 let Some(path) = chosen.await? else {
                     return Ok(None);
                 };
                 // Before asking the server, to find out early if it cannot work.
-                let writer =
-                    cx.background_spawn(async move { Writer::new(&file_names, &path, what.kind) });
+                let writer = cx.background_spawn(async move {
+                    Writer::new(&file_names, &path, what.kind, &unfinished)
+                });
                 let writer = writer.await?;
                 let (to_file, rows) = mpsc::channel(WAITING);
                 let asked = this.update(cx, |this, cx| this.ask_for_rows(to_file, cx));

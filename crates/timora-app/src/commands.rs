@@ -5,7 +5,10 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 use crate::{
     connections::AddConnection,
     explorer,
-    query::{CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, RunQuery},
+    query::{
+        self, CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, OpenFile, RunQuery,
+        SaveQuery, SaveQueryAs,
+    },
     workspace,
 };
 
@@ -31,10 +34,14 @@ macro_rules! shortcut {
 /// bindings must come first.
 pub fn init(cx: &mut App) {
     explorer::init(cx);
+    query::init(cx);
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
         KeyBinding::new(shortcut!("w"), CloseQuery, None),
+        KeyBinding::new(shortcut!("o"), OpenFile, None),
+        KeyBinding::new(shortcut!("s"), SaveQuery, None),
+        KeyBinding::new(shortcut!("shift-s"), SaveQueryAs, None),
         // `None` beats every context, and in the explorer F5 refreshes.
         KeyBinding::new("f5", RunQuery, Some(workspace::KEY_CONTEXT)),
         KeyBinding::new(shortcut!("enter"), RunQuery, None),
@@ -43,11 +50,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("c"), CopyResult, Some("DataTable")),
         KeyBinding::new(shortcut!("shift-c"), CopyWithNames, Some("DataTable")),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Deferred, because the window that got the shortcut is still busy with it.
+    cx.on_action(|_: &Quit, cx| cx.defer(workspace::quit));
     cx.set_menus(vec![
         Menu::new("Timora").items([MenuItem::action("Quit Timora", Quit)]),
         Menu::new("File").items([
             MenuItem::action("New Query", NewQuery),
+            MenuItem::action("Open…", OpenFile),
+            MenuItem::separator(),
+            MenuItem::action("Save", SaveQuery),
+            MenuItem::action("Save As…", SaveQueryAs),
+            MenuItem::separator(),
             MenuItem::action("Close Query", CloseQuery),
             MenuItem::separator(),
             MenuItem::action("Add Connection…", AddConnection),
@@ -65,7 +78,7 @@ mod tests {
         AppContext as _, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
     };
 
-    use crate::{testing::Setup, workspace::Workspace};
+    use crate::{query::TabFolder, testing::Setup, workspace::Workspace};
 
     #[gpui_kit::test]
     fn shortcuts_open_and_close_queries(cx: &mut TestAppContext) {
@@ -75,7 +88,8 @@ mod tests {
         });
         let connections = Setup::new().connections(cx);
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(connections, window, cx));
+            let workspace =
+                cx.new(|cx| Workspace::new(connections, TabFolder::open(None), window, cx));
             Root::new(workspace, window, cx)
         });
         cx.update_window(window.into(), |_, window, cx| {

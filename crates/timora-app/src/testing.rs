@@ -15,7 +15,8 @@ use std::{
 
 use async_trait::async_trait;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, SharedString, Task, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, SharedString, Task, TestAppContext,
+    VisualTestContext, Window,
     base::Root,
     px, size,
     test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
@@ -31,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     commands,
     connections::{ConnectionFile, ConnectionId, Connections, Passwords, SavedConnection},
+    query::{Restored, TabFolder},
     workspace::Workspace,
 };
 
@@ -75,6 +77,11 @@ impl Setup {
         cx.new(|cx| Connections::new(file, passwords, runtime, driver, cx))
     }
 
+    /// Where the open tabs are kept.
+    pub fn tabs(&self) -> PathBuf {
+        self.folder.path().join("tabs")
+    }
+
     pub fn file(&self) -> PathBuf {
         self.folder.path().join("connections.json")
     }
@@ -86,7 +93,7 @@ impl Setup {
 
     pub fn open(&self, cx: &mut TestAppContext) -> Ui {
         let connections = self.connections(cx);
-        Ui::open(connections, cx)
+        Ui::open_with(connections, TabFolder::open(Some(self.tabs())), cx)
     }
 }
 
@@ -94,6 +101,8 @@ impl Setup {
 pub struct MemoryPasswords {
     pub saved: RefCell<HashMap<ConnectionId, String>>,
     pub refuse: Cell<bool>,
+    /// How often one was read.
+    pub reads: Cell<usize>,
 }
 
 impl Passwords for MemoryPasswords {
@@ -114,6 +123,7 @@ impl Passwords for MemoryPasswords {
     }
 
     fn load(&self, id: ConnectionId, _: &App) -> Task<Result<Option<SecretString>, String>> {
+        self.reads.set(self.reads.get() + 1);
         if self.refuse.get() {
             return Task::ready(Err("It is locked.".into()));
         }
@@ -165,6 +175,8 @@ pub struct FakeState {
     pub cancelled: Vec<String>,
     /// The password of the last sign-in.
     pub password: Option<String>,
+    /// The host of the last session.
+    pub host: Option<String>,
 }
 
 impl FakeDriver {
@@ -226,6 +238,7 @@ impl Driver for FakeDriver {
             _ => {}
         }
         self.state().password = Some(options.password.expose_secret().into());
+        self.state().host = Some(options.host.clone());
         Ok(Box::new(FakeConnection {
             state: Arc::clone(&self.state),
             open: true,
@@ -463,11 +476,20 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// Without a place to keep tabs.
     pub fn open(connections: Entity<Connections>, cx: &mut TestAppContext) -> Self {
+        Self::open_with(connections, TabFolder::open(None), cx)
+    }
+
+    fn open_with(
+        connections: Entity<Connections>,
+        tabs: (TabFolder, Restored),
+        cx: &mut TestAppContext,
+    ) -> Self {
         cx.update(gpui_kit::init);
         cx.update(commands::init);
         let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(connections, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(connections, tabs, window, cx));
             Root::new(workspace, window, cx)
         });
         let ui = Self {
@@ -594,13 +616,77 @@ impl Ui {
         })
     }
 
-    /// Answers the question whether to delete.
+    /// The title and the text of the question that is open.
+    pub fn question(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
+        self.with(cx, |window, _| {
+            let questions = window.find_all_by_role(gpui_kit::Role::AlertDialog);
+            assert!(questions.len() < 2, "one question at a time");
+            let question = questions.first()?;
+            let text = |text: Option<&str>| text.unwrap_or_default().to_owned();
+            Some((text(question.label()), text(question.description())))
+        })
+    }
+
+    /// Closes the topmost dialog. It gives the focus back when its animation ends.
+    pub fn escape(&self, cx: &mut TestAppContext) {
+        self.with(cx, |window, cx| window.press("escape", cx));
+        self.end_animations(cx);
+    }
+
+    fn end_animations(&self, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    /// What the system does when the user closes the window. Says whether it
+    /// may close it now.
+    pub fn close_window(&self, cx: &mut TestAppContext) -> bool {
+        let closes = VisualTestContext::from_window(self.window, cx).simulate_close();
+        cx.run_until_parked();
+        if closes {
+            self.crash(cx);
+        }
+        closes
+    }
+
+    /// Lets the time pass that Timora waits after a change.
+    pub fn wait(&self, cx: &mut TestAppContext) {
+        self.end_animations(cx);
+    }
+
+    /// Ends the app as the user does.
+    pub fn quit(&self, cx: &mut TestAppContext) {
+        self.close_window(cx);
+        assert!(!self.window_is_open(cx));
+        cx.update(|_| ());
+    }
+
+    /// Ends the app without a chance to do anything.
+    pub fn crash(&self, cx: &mut TestAppContext) {
+        self.with(cx, |window, _| window.remove_window());
+        // What was in the window goes with the next update.
+        cx.update(|_| ());
+    }
+
+    pub fn window_is_open(&self, cx: &mut TestAppContext) -> bool {
+        cx.windows().contains(&self.window)
+    }
+
+    /// Picks a command of the menu bar.
+    pub fn command(&self, command: impl gpui_kit::Action, cx: &mut TestAppContext) {
+        self.with(cx, |window, cx| {
+            window.dispatch_action(command.boxed_clone(), cx);
+        });
+    }
+
+    /// Answers a question.
     pub fn answer(&self, label: &str, cx: &mut TestAppContext) {
         self.with(cx, |window, cx| {
             let button = window.within("surface").find_by_label(label);
             let center = button.bounds().center();
             click_at(center, window, cx);
         });
+        self.end_animations(cx);
     }
 }
 

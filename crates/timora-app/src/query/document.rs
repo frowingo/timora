@@ -1,0 +1,643 @@
+//! The text of a tab: its file on disk, its kind, and what it is kept as.
+
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+
+use gpui_kit::{
+    App, AppContext as _, AsyncWindowContext, Context, Entity, ParentElement as _, SharedString,
+    Styled as _, Task, WeakEntity, Window,
+    component::{
+        Disableable as _, Rope, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariant, ButtonVariants as _},
+        h_flex,
+        input::default_context_menu,
+        menu::{DropdownMenu as _, PopupMenuItem},
+        native_menu::NativeMenu,
+    },
+    prelude::FluentBuilder as _,
+};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use super::{
+    BeautifyJson, highlight, json,
+    kept::{About, KeptFile, KeptTab},
+    kind::{Decided, Kind},
+    tab::{Notice, QueryTab, Target, picker},
+    text_file::{self, Outside, Stamp},
+};
+use crate::connections::{Connections, Problem};
+
+/// How long the typing pauses before the kind of a new text is looked at.
+const PAUSE: Duration = Duration::from_millis(200);
+/// A menu cannot wait, so longer texts are only looked at from outside.
+const CHECKED_AT_ONCE: usize = 64 * 1024;
+/// Starting to wrap a longer text can block the window for seconds.
+const LONGEST_WRAPPED: usize = 1024 * 1024;
+
+pub(super) struct Document {
+    /// Stays the same across restarts.
+    pub id: Uuid,
+    pub kind: Kind,
+    decided: Decided,
+    file: Option<OpenFile>,
+    /// Goes up when the text changes.
+    revision: u64,
+    /// The text differs from the file.
+    changed: bool,
+    saving: bool,
+    wraps: bool,
+    /// Finds out the kind, or formats.
+    work: Option<Task<()>>,
+}
+
+struct OpenFile {
+    path: PathBuf,
+    stamp: Stamp,
+    marked: bool,
+    /// Texts that have nothing which is not in the file: what was read or
+    /// written last, and the same formatted. Empty if that is not known.
+    clean: Vec<Rope>,
+}
+
+/// A file that was read, ready to be shown.
+pub(super) struct ReadFile {
+    path: PathBuf,
+    kind: Kind,
+    contents: text_file::Contents,
+    formatted: Option<Result<String, json::Invalid>>,
+}
+
+impl ReadFile {
+    /// Waits for the disk.
+    pub fn read(path: PathBuf) -> Result<Self, String> {
+        let contents = text_file::read(&path)?;
+        let kind = Kind::of_file(&path).unwrap_or(Kind::Text);
+        let formatted = (kind == Kind::Json).then(|| json::beautify(&contents.text, ""));
+        Ok(Self {
+            path,
+            kind,
+            contents,
+            formatted,
+        })
+    }
+}
+
+impl Document {
+    pub fn new() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            kind: Kind::default(),
+            decided: Decided::default(),
+            file: None,
+            revision: 0,
+            changed: false,
+            saving: false,
+            wraps: true,
+            work: None,
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.file.as_ref().map(|file| file.path.as_path())
+    }
+
+    /// The name of the file.
+    pub fn name(&self) -> Option<SharedString> {
+        let name = self.path()?.file_name()?.to_string_lossy();
+        Some(name.into_owned().into())
+    }
+
+    pub fn is_changed(&self) -> bool {
+        self.changed
+    }
+
+    /// It is a query from now on, whatever it looks like.
+    pub fn has_run(&mut self) {
+        if self.decided == Decided::Content {
+            self.decided = Decided::Run;
+            // It may still be finding out the kind.
+            self.work = None;
+        }
+    }
+
+    fn compare(&mut self, text: &Rope) {
+        let is_clean = |file: &OpenFile| file.clean.contains(text);
+        self.changed = self.file.as_ref().is_some_and(|file| !is_clean(file));
+    }
+}
+
+impl QueryTab {
+    /// A tab as it was when Timora ended. It connects only when it is used.
+    pub fn restore(
+        kept: KeptTab,
+        number: usize,
+        connections: Entity<Connections>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut tab = Self::new(number, None, connections, window, cx);
+        let KeptTab { about, text, .. } = kept;
+        tab.set_text(text.to_string(), window, cx);
+        tab.document.id = about.id;
+        tab.document.decided = about.decided;
+        tab.document.changed = about.file.as_ref().is_some_and(|file| file.changed);
+        tab.document.file = about.file.map(|file| OpenFile {
+            path: file.path,
+            stamp: file.stamp,
+            marked: file.marked,
+            clean: match file.changed {
+                true => Vec::new(),
+                false => vec![tab.editor.read(cx).text().clone()],
+            },
+        });
+        tab.set_kind(about.kind, cx);
+        tab.target = about.connection.map(|connection| Target {
+            connection,
+            database: about.database.map(SharedString::from),
+        });
+        tab.follow_connections(cx);
+        tab
+    }
+
+    /// What is needed to restore it.
+    pub fn kept(&self, cx: &App) -> KeptTab {
+        let document = &self.document;
+        // A list in JSON has no room for other names.
+        let file = document.file.as_ref();
+        let file = file.filter(|file| file.path.to_str().is_some());
+        KeptTab {
+            about: About {
+                id: document.id,
+                number: self.number(),
+                kind: document.kind,
+                decided: document.decided,
+                file: file.map(|file| KeptFile {
+                    path: file.path.clone(),
+                    stamp: file.stamp.clone(),
+                    marked: file.marked,
+                    changed: document.changed,
+                }),
+                connection: self.target.as_ref().map(|target| target.connection.clone()),
+                database: self
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.database.as_ref())
+                    .map(ToString::to_string),
+            },
+            text: self.editor.read(cx).text().clone(),
+            revision: document.revision,
+        }
+    }
+
+    pub fn show_file(&mut self, read: ReadFile, window: &mut Window, cx: &mut Context<Self>) {
+        let ReadFile {
+            path,
+            kind,
+            contents,
+            formatted,
+        } = read;
+        let mut clean = vec![Rope::from(contents.text.as_str())];
+        let (text, problem) = match formatted {
+            Some(Ok(formatted)) => (formatted, None),
+            Some(Err(invalid)) => (contents.text, Some(invalid)),
+            None => (contents.text, None),
+        };
+        self.set_text(text, window, cx);
+        clean.push(self.editor.read(cx).text().clone());
+        self.document.file = Some(OpenFile {
+            path,
+            stamp: contents.stamp,
+            marked: contents.marked,
+            clean,
+        });
+        self.set_kind(kind, cx);
+        let encoding = contents.encoding.map(|encoding| {
+            format!(
+                "This file was read as {encoding}. Check that its letters are right. Saving \
+                 writes it as UTF-8."
+            )
+        });
+        self.notice = match (problem, encoding) {
+            (Some(invalid), _) => Some(not_json(&invalid)),
+            (None, Some(encoding)) => Some(Notice::Hint(encoding.into())),
+            (None, None) => None,
+        };
+        cx.notify();
+    }
+
+    fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_wraps(can_wrap(&Rope::from(text.as_str())), window, cx);
+        // It reports no change, because nobody typed.
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.document.revision += 1;
+    }
+
+    /// Has to come before the text, because the editor wraps while it changes.
+    pub(super) fn before_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        if pasted.is_some_and(|text| !can_wrap(&Rope::from(text))) {
+            self.set_wraps(false, window, cx);
+        }
+    }
+
+    fn set_wraps(&mut self, wraps: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.document.wraps, wraps) != wraps {
+            self.editor
+                .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
+        }
+    }
+
+    pub(super) fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wraps = can_wrap(self.editor.read(cx).text());
+        self.set_wraps(wraps, window, cx);
+        self.document.revision += 1;
+        let text = self.editor.read(cx).text().clone();
+        self.document.compare(&text);
+        // Whatever ran on the old text is of no use.
+        self.document.work = None;
+        self.find_kind(text, cx);
+        cx.notify();
+    }
+
+    /// Looks at the contents of a tab without a file, once the typing pauses.
+    fn find_kind(&mut self, text: Rope, cx: &mut Context<Self>) {
+        let document = &mut self.document;
+        if document.file.is_some() || document.decided == Decided::User {
+            return;
+        }
+        if text.len() == 0 {
+            document.decided = Decided::Content;
+            self.set_kind(Kind::default(), cx);
+            return;
+        }
+        if document.decided != Decided::Content {
+            return;
+        }
+        document.work = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            let find = cx.background_spawn(async move { Kind::of_text(&text.to_string()) });
+            // Without an answer it stays what it is.
+            if let Some(kind) = find.await {
+                let _ = this.update(cx, |this, cx| this.set_kind(kind, cx));
+            }
+        }));
+    }
+
+    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.document.kind == kind {
+            return;
+        }
+        self.document.kind = kind;
+        let highlighter = self.connections.read(cx).highlighter();
+        self.editor.update(cx, |editor, cx| {
+            editor.set_highlighter_factory(highlight::factory(kind, highlighter), cx);
+        });
+        cx.notify();
+    }
+
+    /// `None` lets the contents decide again.
+    fn choose_kind(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
+        self.document.work = None;
+        match kind {
+            Some(kind) => {
+                self.document.decided = Decided::User;
+                self.set_kind(kind, cx);
+            }
+            None => {
+                self.document.decided = Decided::Content;
+                let text = self.editor.read(cx).text().clone();
+                self.find_kind(text, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether closing the tab would lose text.
+    pub fn has_unsaved_text(&self, cx: &App) -> bool {
+        match self.document.file {
+            Some(_) => self.document.changed,
+            None => self.has_text(cx),
+        }
+    }
+
+    /// Writes the text to its file, and asks for one if it has none or if
+    /// `elsewhere`. The answer is whether all of the text is in the file now.
+    pub fn save(
+        &mut self,
+        elsewhere: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.document.saving {
+            return Task::ready(false);
+        }
+        self.document.saving = true;
+        let file = self.document.file.as_ref();
+        let known = file.map(|file| (file.path.clone(), file.stamp.clone()));
+        let suggested = match self.document.name() {
+            Some(name) => name.to_string(),
+            None => format!("{}.{}", self.title(), self.document.kind.extension()),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match known {
+                Some((path, stamp)) if !elsewhere => {
+                    match may_overwrite(&this, path.clone(), stamp, cx).await {
+                        true => Self::write(&this, path, cx).await,
+                        false => Ok(false),
+                    }
+                }
+                known => {
+                    let folder = known.and_then(|(path, _)| Some(path.parent()?.to_owned()));
+                    match ask_for_file(&suggested, folder, cx).await {
+                        Ok(Some(path)) => Self::write(&this, path, cx).await,
+                        Ok(None) => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.document.saving = false;
+                cx.notify();
+                result.unwrap_or_else(|message| {
+                    this.notice = Some(Notice::Problem(Problem {
+                        title: "Couldn’t save",
+                        message: message.into(),
+                    }));
+                    false
+                })
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    async fn write(
+        this: &WeakEntity<Self>,
+        path: PathBuf,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool, String> {
+        let read = this.read_with(cx, |this, cx| {
+            let file = this.document.file.as_ref();
+            let marked = file.is_some_and(|file| file.marked);
+            (this.editor.read(cx).text().clone(), marked)
+        });
+        let Ok((text, marked)) = read else {
+            return Ok(false);
+        };
+        let written = cx.background_spawn({
+            let (path, text) = (path.clone(), text.clone());
+            async move { (text_file::write(&path, &text, marked), path) }
+        });
+        let (stamp, path) = written.await;
+        let stamp = stamp.map_err(|error| format!("{}: {error}", path.display()))?;
+        let saved = this.update(cx, |this, cx| {
+            // A choice of the user stays.
+            if let Some(kind) = Kind::of_file(&path)
+                && this.document.decided != Decided::User
+            {
+                this.set_kind(kind, cx);
+            }
+            this.document.file = Some(OpenFile {
+                path,
+                stamp,
+                marked,
+                clean: vec![text],
+            });
+            this.document.work = None;
+            this.notice = None;
+            // The user may have typed on meanwhile.
+            this.document.compare(this.editor.read(cx).text());
+            !this.document.changed
+        });
+        Ok(saved.unwrap_or(false))
+    }
+
+    /// Formats the selected text, or all of it if nothing is selected.
+    pub fn beautify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let selection = editor.selected_range();
+        let all = editor.text().clone();
+        let whole = selection.is_empty();
+        let revision = self.document.revision;
+        self.document.work = Some(cx.spawn_in(window, async move |this, cx| {
+            let range = selection.clone();
+            let format = cx.background_spawn(async move {
+                if whole {
+                    return json::beautify(&all.to_string(), "");
+                }
+                let text = all.slice(range.clone()).to_string();
+                let before = all.slice(..range.start).to_string();
+                let line = before.rsplit('\n').next().unwrap_or_default();
+                let indent: String = line.chars().take_while(|c| " \t".contains(*c)).collect();
+                json::beautify(&text, &indent)
+            });
+            let formatted = format.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.document.revision != revision {
+                    return;
+                }
+                match formatted {
+                    Ok(text) => this.replace(selection, whole, text, window, cx),
+                    Err(invalid) => this.notice = Some(not_json(&invalid)),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn replace(
+        &mut self,
+        selection: std::ops::Range<usize>,
+        whole: bool,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        if whole {
+            // Only the space changed, so it has nothing new to lose.
+            if !self.document.changed
+                && let Some(file) = &mut self.document.file
+            {
+                file.clean.push(Rope::from(text.as_str()));
+            }
+            self.editor
+                .update(cx, |editor, cx| editor.replace_all(text, window, cx));
+        } else {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(selection, cx);
+                editor.replace(text, window, cx);
+            });
+        }
+    }
+
+    /// Whether there is JSON to format, in the selection or in all of the text.
+    fn offers_json(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let selection = editor.selected_range();
+        if selection.is_empty() {
+            return self.document.kind == Kind::Json || looks_like_json(editor.text());
+        }
+        looks_like_json(&Rope::from(editor.text().slice(selection)))
+    }
+
+    pub(super) fn editor_menu(tab: &WeakEntity<Self>, menu: NativeMenu, cx: &App) -> NativeMenu {
+        let Some(tab) = tab.upgrade() else {
+            return menu;
+        };
+        let tab = tab.read(cx);
+        let menu = default_context_menu(menu, tab.editor.read(cx).context_menu_capabilities());
+        match tab.offers_json(cx) {
+            true => menu
+                .separator()
+                .menu("Beautify JSON", Box::new(BeautifyJson)),
+            false => menu,
+        }
+    }
+
+    pub(super) fn render_kind(&self, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        let (kind, tab) = (self.document.kind, cx.weak_entity());
+        // Without a file the contents can decide.
+        let by_content = self.document.file.is_none();
+        let decided = self.document.decided;
+        h_flex()
+            .gap_1()
+            .flex_shrink_0()
+            .when(kind == Kind::Json, |this| {
+                this.child(
+                    Button::new("beautify-json")
+                        .ghost()
+                        .small()
+                        .label("Beautify")
+                        .on_click(cx.listener(|this, _, window, cx| this.beautify(window, cx))),
+                )
+            })
+            .child(
+                picker("choose-kind", "Type", kind.label().into())
+                    .disabled(self.is_running())
+                    .dropdown_menu(move |menu, _, _| {
+                        let choice = |label: &'static str, checked, chosen: Option<Kind>| {
+                            let tab = tab.clone();
+                            PopupMenuItem::new(label)
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    // Fails only when the tab was closed.
+                                    let _ = tab.update(cx, |tab, cx| tab.choose_kind(chosen, cx));
+                                })
+                        };
+                        let menu = Kind::ALL.iter().fold(menu, |menu, other| {
+                            menu.item(choice(other.label(), *other == kind, Some(*other)))
+                        });
+                        menu.when(by_content, |menu| {
+                            let checked = decided != Decided::User;
+                            menu.separator()
+                                .item(choice("Detect from Content", checked, None))
+                        })
+                    }),
+            )
+    }
+}
+
+fn can_wrap(text: &Rope) -> bool {
+    text.len() <= LONGEST_WRAPPED && !highlight::has_very_long_line(text)
+}
+
+fn not_json(invalid: &json::Invalid) -> Notice {
+    Notice::Problem(Problem {
+        title: "This is not valid JSON",
+        message: invalid.to_string().into(),
+    })
+}
+
+fn looks_like_json(text: &Rope) -> bool {
+    let first = text.chars().find(|c| !c.is_whitespace());
+    if !matches!(first, Some('{' | '[')) {
+        return false;
+    }
+    text.len() > CHECKED_AT_ONCE || json::check(&text.to_string()).is_ok()
+}
+
+/// Asks if someone else changed the file since it was read or written.
+async fn may_overwrite(
+    tab: &WeakEntity<QueryTab>,
+    path: PathBuf,
+    stamp: Stamp,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    let name = tab.read_with(cx, |tab, _| tab.title()).unwrap_or_default();
+    let compare = cx.background_spawn(async move { text_file::compare(&path, &stamp) });
+    let (title, text, answer) = match compare.await {
+        Outside::Unchanged => return true,
+        Outside::Changed => (
+            format!("Overwrite “{name}”?"),
+            "Another program has changed this file since Timora read it. Saving replaces those \
+             changes. To keep both, cancel and choose Save As.",
+            "Overwrite",
+        ),
+        Outside::Missing => (
+            format!("Save “{name}” again?"),
+            "The file was moved or deleted. Saving creates it again in the same place.",
+            "Save",
+        ),
+    };
+    let (sender, answered) = oneshot::channel();
+    let sender = Rc::new(Cell::new(Some(sender)));
+    let asked = cx.update(|window, cx| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let sender = Rc::clone(&sender);
+            alert
+                .title(title.clone())
+                .description(text)
+                .show_cancel(true)
+                .ok_text(answer)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, _| {
+                    if let Some(sender) = sender.take() {
+                        let _ = sender.send(());
+                    }
+                    true
+                })
+        });
+    });
+    // Closing the question in any other way drops the sender.
+    asked.is_ok() && answered.await.is_ok()
+}
+
+/// Shows the save dialog. The answer is `None` if the user closed it.
+async fn ask_for_file(
+    name: &str,
+    folder: Option<PathBuf>,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<PathBuf>, String> {
+    let folder = folder.or_else(dirs::document_dir).or_else(dirs::home_dir);
+    let chosen = cx.update(|_, cx| cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(name)));
+    let Ok(chosen) = chosen else {
+        return Ok(None);
+    };
+    match chosen.await {
+        Ok(Ok(path)) => Ok(path),
+        Ok(Err(error)) => Err(format!("The save dialog did not open: {error}")),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decides whether the menu of the editor offers to format.
+    #[test]
+    fn knows_what_can_be_formatted() {
+        let looks = |text: &str| looks_like_json(&Rope::from(text));
+        assert!(looks(" {\"a\": 1}\n") && looks("[]"));
+        assert!(!looks("") && !looks("SELECT 1") && !looks("[Order Details]"));
+        assert!(!looks("12"), "nothing to format");
+        // Checking it would keep the menu waiting.
+        assert!(looks(&"[".repeat(CHECKED_AT_ONCE + 1)));
+    }
+}

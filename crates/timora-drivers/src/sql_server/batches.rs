@@ -1,6 +1,8 @@
 //! Splits a script at `GO`, which is a command of Microsoft's tools and not
 //! part of T-SQL: the server reports an error when it sees one.
 
+use super::scanner::State;
+
 /// The text between two separators.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Batch<'a> {
@@ -41,7 +43,7 @@ pub(super) fn split(script: &str) -> Vec<Batch<'_>> {
 }
 
 /// How often to run the batch above this line, if the line ends one.
-fn separator(line: &str) -> Option<u32> {
+pub(super) fn separator(line: &str) -> Option<u32> {
     let command = line.split("--").next().unwrap_or_default();
     let mut words = command.split_whitespace();
     if !words.next()?.eq_ignore_ascii_case("go") {
@@ -49,48 +51,6 @@ fn separator(line: &str) -> Option<u32> {
     }
     let repeat = words.next().map_or(Some(1), |count| count.parse().ok())?;
     words.next().is_none().then_some(repeat)
-}
-
-/// What the scanner is inside of at the start of a line.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Code,
-    /// Between two of these characters: `'` or `"`.
-    Quoted(u8),
-    /// A name in square brackets.
-    Bracketed,
-    /// A comment, which can contain others.
-    Comment(u32),
-}
-
-impl State {
-    fn after(mut self, line: &str) -> Self {
-        // Everything that matters is ASCII, which never occurs inside of
-        // another character.
-        let mut bytes = line.bytes().peekable();
-        while let Some(byte) = bytes.next() {
-            let next = bytes.peek().copied();
-            let (state, pair) = match (self, byte, next) {
-                (Self::Code, b'-', Some(b'-')) => return Self::Code,
-                (Self::Code, b'/', Some(b'*')) => (Self::Comment(1), true),
-                (Self::Code, b'\'' | b'"', _) => (Self::Quoted(byte), false),
-                (Self::Code, b'[', _) => (Self::Bracketed, false),
-                // A doubled quote ends the text and begins it again.
-                (Self::Quoted(quote), _, _) if byte == quote => (Self::Code, false),
-                (Self::Bracketed, b']', Some(b']')) => (self, true),
-                (Self::Bracketed, b']', _) => (Self::Code, false),
-                (Self::Comment(depth), b'/', Some(b'*')) => (Self::Comment(depth + 1), true),
-                (Self::Comment(1), b'*', Some(b'/')) => (Self::Code, true),
-                (Self::Comment(depth), b'*', Some(b'/')) => (Self::Comment(depth - 1), true),
-                _ => (self, false),
-            };
-            self = state;
-            if pair {
-                bytes.next();
-            }
-        }
-        self
-    }
 }
 
 #[cfg(test)]

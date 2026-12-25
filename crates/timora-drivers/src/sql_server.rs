@@ -2,8 +2,10 @@
 
 mod batches;
 mod catalog;
+mod highlight;
 mod messages;
 mod reads;
+mod scanner;
 mod value;
 
 use std::time::Duration;
@@ -14,7 +16,8 @@ use secrecy::ExposeSecret;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem, error::Error};
 use timora_core::{
     Capabilities, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError, ErrorKind,
-    Interrupted, QueryLanguage, QueryOutput, Row, Scope, ServerMessage, Table, TableRowCount,
+    Highlighter, Interrupted, QueryLanguage, QueryOutput, Row, Scope, ServerMessage, Table,
+    TableRowCount,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{
@@ -51,6 +54,10 @@ impl Driver for SqlServer {
 
     fn only_reads(&self, query: &str) -> bool {
         reads::only_reads(query)
+    }
+
+    fn highlighter(&self) -> Option<&'static dyn Highlighter> {
+        Some(&highlight::TSql)
     }
 
     async fn connect(

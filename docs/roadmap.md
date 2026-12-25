@@ -23,7 +23,7 @@ simple queries without the app ever freezing.
   `docs/decisions/0005-patched-tiberius.md`
 - [x] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
-- [ ] Edit a saved connection
+- [x] Edit a saved connection
 - [x] Explorer: databases, schemas, tables, estimated row counts
 - [x] Run a query, show results in a virtualised table, show messages
 - [x] Cancel a running query from the interface. If the session ends, reconnect
@@ -32,9 +32,13 @@ simple queries without the app ever freezing.
 - [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
 - [x] Copy cells and rows from a result
 - [x] Export all rows of a result to Excel or CSV, also past the row limit
-- [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
-  statement loses its colours
-- [ ] Ask before closing a tab that has text in it (it is lost today)
+- [x] Highlight T-SQL, also while a statement is unfinished
+- [x] Keep open tabs, so they are there again at the next start. Quitting does not
+  ask, closing a tab with unsaved text does
+- [x] Save a tab to a file, and open files: SQL, JSON and other text
+- [x] Find out whether a new tab is SQL, JSON or plain text, and beautify JSON
+- [ ] Decide whether to warn about an open transaction when closing a tab or
+  quitting. The driver would have to ask for `@@TRANCOUNT` after each run
 
 ## Phase 2: PostgreSQL and MongoDB
 

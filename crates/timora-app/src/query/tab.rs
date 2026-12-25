@@ -10,7 +10,7 @@ use gpui_kit::{
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, EditorState},
+        input::{Editor, EditorState, InputEvent, Paste},
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         v_flex,
@@ -26,7 +26,10 @@ use timora_core::{
 
 use super::{
     CancelQuery, RunQuery,
+    document::Document,
     export_all::{FullExport, Sent},
+    highlight,
+    kind::Kind,
     output::{ExportAll, Output, Phase},
 };
 use crate::connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection};
@@ -34,10 +37,11 @@ use crate::connections::{AddConnection, ConnectionId, Connections, Problem, Save
 pub struct QueryTab {
     /// Never reused, so it identifies the tab after others are closed.
     number: usize,
-    editor: Entity<EditorState>,
+    pub(super) editor: Entity<EditorState>,
+    pub(super) document: Document,
     pub(super) output: Entity<Output>,
     pub(super) connections: Entity<Connections>,
-    target: Option<Target>,
+    pub(super) target: Option<Target>,
     /// The databases of the server, once they are known.
     databases: Vec<SharedString>,
     /// Open from the first run, or from choosing a connection, until the tab
@@ -48,17 +52,18 @@ pub struct QueryTab {
     sent: Option<Sent>,
     /// Uses the session, so nothing else can run.
     pub(super) export: Option<FullExport>,
-    notice: Option<Notice>,
-    _changes: [Subscription; 2],
+    pub(super) notice: Option<Notice>,
+    _changes: [Subscription; 3],
 }
 
 /// Where the query runs.
 #[derive(Clone)]
-struct Target {
-    connection: ConnectionId,
-    name: SharedString,
+pub(super) struct Target {
+    /// The details that the open session uses, or that the next one will use.
+    /// They differ from the saved ones if those changed under an open session.
+    pub connection: SavedConnection,
     /// `None` until the server has said which one it uses.
-    database: Option<SharedString>,
+    pub database: Option<SharedString>,
 }
 
 /// The session of a tab, or the attempt to open one. Dropping it closes the
@@ -91,8 +96,8 @@ const SESSION_GONE: &str =
     "The last session was lost. Its temporary tables and open transactions are gone.";
 
 /// Something about the session or the choice, not about the result of a run.
-enum Notice {
-    Hint(&'static str),
+pub(super) enum Notice {
+    Hint(SharedString),
     /// The session ended and its state is gone.
     Reset(&'static str),
     Problem(Problem),
@@ -118,13 +123,29 @@ impl QueryTab {
             this.export_all(what.clone(), window, cx);
         });
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
-        Self {
+        let kind = Kind::default();
+        let highlighting = highlight::factory(kind, connections.read(cx).highlighter());
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .line_number(true)
+                // Without a grammar there is nothing to fold.
+                .folding(false);
+            editor.set_highlighter_factory(highlighting, cx);
+            editor
+        });
+        let typing = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.text_changed(window, cx);
+                }
+            },
+        );
+        let mut tab = Self {
             number,
-            editor: cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language("sql")
-                    .line_number(true)
-            }),
+            editor,
+            document: Document::new(),
             output,
             target,
             databases,
@@ -133,9 +154,12 @@ impl QueryTab {
             sent: None,
             export: None,
             notice: None,
-            _changes: [export_all, follow],
+            _changes: [export_all, follow, typing],
             connections,
-        }
+        };
+        // The other tab may still use details from before a change.
+        tab.adopt_details(cx);
+        tab
     }
 
     pub fn number(&self) -> usize {
@@ -143,7 +167,20 @@ impl QueryTab {
     }
 
     pub fn title(&self) -> SharedString {
-        format!("Query {}", self.number).into()
+        let untitled = || format!("Query {}", self.number).into();
+        self.document.name().unwrap_or_else(untitled)
+    }
+
+    pub fn has_file(&self) -> bool {
+        self.document.path().is_some()
+    }
+
+    /// Nothing would be missed if another tab took its place.
+    pub fn is_untouched(&self, cx: &App) -> bool {
+        !self.has_file()
+            && self.editor.read(cx).text().len() == 0
+            && !self.is_running()
+            && self.output.read(cx).is_empty()
     }
 
     pub fn is_running(&self) -> bool {
@@ -156,13 +193,18 @@ impl QueryTab {
         self.sent.clone().filter(|_| connected)
     }
 
-    /// The connection it has an open session on.
-    pub fn connected(&self) -> Option<ConnectionId> {
+    /// The connection it has an open session on, as that session uses it.
+    pub fn connected(&self) -> Option<&SavedConnection> {
         let open = self.link.as_ref().is_some_and(|link| link.connected);
         self.target
             .as_ref()
             .filter(|_| open)
-            .map(|target| target.connection)
+            .map(|target| &target.connection)
+    }
+
+    pub fn has_text(&self, cx: &App) -> bool {
+        let text = self.editor.read(cx).text();
+        text.chars().any(|character| !character.is_whitespace())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -180,6 +222,13 @@ impl QueryTab {
         if self.is_running() || self.link.as_ref().is_some_and(switching) {
             return;
         }
+        if self.document.kind != Kind::Sql {
+            self.notice = Some(Notice::Hint(
+                "Only SQL can run. If this is a query, change its type at the top right.".into(),
+            ));
+            cx.notify();
+            return;
+        }
         let (text, lines_above) = self.text_to_run(cx);
         let hint = match &self.target {
             None => Some("Choose a connection to run this query on."),
@@ -187,11 +236,12 @@ impl QueryTab {
             Some(_) => None,
         };
         if let Some(hint) = hint {
-            self.notice = Some(Notice::Hint(hint));
+            self.notice = Some(Notice::Hint(hint.into()));
             cx.notify();
             return;
         }
 
+        self.document.has_run();
         let connected = self.link.as_ref().is_some_and(|link| link.connected);
         // While a lost session is being replaced, the user must still see that.
         if connected || self.link.is_none() {
@@ -249,6 +299,7 @@ impl QueryTab {
                 if self.link.take().is_some_and(|link| link.replaces) {
                     self.notice = Some(Notice::Reset(SESSION_GONE));
                 }
+                self.adopt_details(cx);
                 self.finish(Err(DriverError::cancelled()), cx);
             }
         }
@@ -277,24 +328,65 @@ impl QueryTab {
             .cloned()
     }
 
-    /// Stops using a connection that was deleted.
-    fn follow_connections(&mut self, cx: &mut Context<Self>) {
+    /// The saved details, if the open session leads somewhere else.
+    fn changed(&self, cx: &App) -> Option<SavedConnection> {
+        let target = self.target.as_ref().filter(|_| self.link.is_some())?;
+        self.saved(target.connection.id, cx)
+            .filter(|saved| !saved.leads_to_same_place(&target.connection))
+    }
+
+    /// Takes over a change to the connection. An open session cannot move to
+    /// another server, so it stays as it is, and so does what the tab shows.
+    fn adopt_details(&mut self, cx: &mut Context<Self>) {
         let Some(target) = &self.target else {
             return;
         };
-        let deleted = self
-            .connections
-            .read(cx)
+        let Some(saved) = self.saved(target.connection.id, cx) else {
+            return;
+        };
+        let same_place = saved.leads_to_same_place(&target.connection);
+        if self.link.is_some() && !same_place {
+            cx.notify();
+            return;
+        }
+        let Some(target) = &mut self.target else {
+            return;
+        };
+        let default = target
+            .connection
+            .database
+            .as_deref()
+            .map(SharedString::from);
+        // Another choice of the user stays, as long as it is the same server.
+        if !same_place || self.link.is_none() && target.database == default {
+            target.database = saved.database.as_deref().map(SharedString::from);
+        }
+        if !same_place {
+            self.databases.clear();
+        }
+        target.connection = saved;
+        cx.notify();
+    }
+
+    /// Follows a change to the list. Stops using a connection that was deleted.
+    pub(super) fn follow_connections(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = &self.target else {
+            return;
+        };
+        let connections = self.connections.read(cx);
+        let deleted = connections
             .list()
-            .is_some_and(|list| list.iter().all(|saved| saved.id != target.connection));
-        if !deleted {
+            .is_some_and(|list| list.iter().all(|saved| saved.id != target.connection.id));
+        // A list that could not be read says nothing.
+        if !deleted || connections.is_unreadable() {
+            self.adopt_details(cx);
             return;
         }
         let text = "The connection was deleted.";
         self.link = None;
         self.target = None;
         self.databases.clear();
-        self.notice = Some(Notice::Hint(text));
+        self.notice = Some(Notice::Hint(text.into()));
         if self.run.is_some() {
             self.finish(Err(DriverError::new(ErrorKind::Cancelled, text)), cx);
         }
@@ -303,17 +395,17 @@ impl QueryTab {
     }
 
     fn choose_connection(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
-        let same = |target: &Target| target.connection == id;
-        if self.is_running() || self.link.is_some() && self.target.as_ref().is_some_and(same) {
+        let same = |target: &Target| target.connection.id == id;
+        let connected = self.link.is_some() && self.target.as_ref().is_some_and(same);
+        if self.is_running() || connected && self.changed(cx).is_none() {
             return;
         }
         let Some(saved) = self.saved(id, cx) else {
             return;
         };
         self.target = Some(Target {
-            connection: id,
-            name: saved.name.into(),
-            database: saved.database.map(SharedString::from),
+            database: saved.database.as_deref().map(SharedString::from),
+            connection: saved,
         });
         self.databases.clear();
         self.notice = None;
@@ -346,10 +438,8 @@ impl QueryTab {
         let Some(target) = &self.target else {
             return;
         };
-        let Some(mut saved) = self.saved(target.connection, cx) else {
-            return;
-        };
         self.sent = None;
+        let mut saved = target.connection.clone();
         saved.database = target.database.as_ref().map(ToString::to_string);
         let opening = self
             .connections
@@ -545,12 +635,17 @@ impl QueryTab {
             problem.message = format!("{} {SESSION_GONE}", problem.message).into();
         }
         self.notice = Some(Notice::Problem(problem));
+        self.adopt_details(cx);
         cx.notify();
     }
 
     /// Opens a new session after the last one ended. Nothing runs on it by
     /// itself: the user has to know first that the old state is gone.
+    ///
+    /// If the connection was changed, it does not even connect: the next session
+    /// is on another server, and the user should start it.
     fn replace_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.changed(cx).is_some();
         let Some(link) = self.link.take() else {
             return;
         };
@@ -558,6 +653,14 @@ impl QueryTab {
             self.finish(Err(DriverError::connection_lost()), cx);
         }
         self.fail_export(DriverError::connection_lost(), cx);
+        if changed {
+            self.adopt_details(cx);
+            self.notice = Some(Notice::Reset(
+                "The connection was lost. Temporary tables and open transactions are gone. The \
+                 next run uses the new details of the connection.",
+            ));
+            return;
+        }
         // A server that ends every session must not be asked for ever.
         if link.replaces && !link.used {
             self.notice = Some(Notice::Problem(Problem::from(
@@ -581,12 +684,9 @@ impl QueryTab {
             .as_ref()
             .is_some_and(|link| link.switching.is_some());
         h_flex()
-            .h_9()
-            .px_2()
             .gap_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .flex_1()
+            .min_w_0()
             .child(
                 Button::new("run-query")
                     .ghost()
@@ -618,7 +718,8 @@ impl QueryTab {
     }
 
     fn render_connection_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.target.as_ref().map(|target| target.name.clone());
+        let name = self.target.as_ref();
+        let name = name.map(|target| SharedString::from(&target.connection.name));
         let label = name.clone().unwrap_or_else(|| "Choose connection".into());
         let tab = cx.weak_entity();
         picker("choose-connection", "Connection", label)
@@ -642,9 +743,51 @@ impl QueryTab {
             })
     }
 
+    /// Stays until the tab reconnects, because it says where the query runs.
+    fn render_changed(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let id = self.changed(cx)?.id;
+        let SavedConnection {
+            host, port, user, ..
+        } = &self.target.as_ref()?.connection;
+        let title = "Old details in use";
+        let message = format!(
+            "This connection was changed, but this tab still runs on {host}:{port} as {user}. \
+             Reconnecting ends its session, with its temporary tables and open transactions."
+        );
+        Some(
+            div()
+                .id("connection-changed")
+                .role(gpui_kit::Role::Group)
+                .aria_label(title)
+                .test_support()
+                .flex_shrink_0()
+                .p_2()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Alert::warning("alert", message).title(title)),
+                        )
+                        .child(
+                            Button::new("reconnect")
+                                .outline()
+                                .small()
+                                .label("Reconnect")
+                                .disabled(self.is_running())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose_connection(id, window, cx);
+                                })),
+                        ),
+                ),
+        )
+    }
+
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (alert, label) = match self.notice.as_ref()? {
-            Notice::Hint(text) => (Alert::info("alert", *text), SharedString::from(*text)),
+            Notice::Hint(text) => (Alert::info("alert", text.clone()), text.clone()),
             Notice::Reset(text) => (
                 Alert::warning("alert", *text).title("Session reset"),
                 "Session reset".into(),
@@ -671,7 +814,7 @@ impl QueryTab {
 }
 
 /// A button that shows a choice and opens a menu to change it.
-fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
+pub(super) fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
     Button::new(id)
         .ghost()
         .small()
@@ -684,7 +827,7 @@ fn picker(id: &'static str, what: &str, label: SharedString) -> Button {
 
 fn connection_menu(menu: PopupMenu, tab: &Entity<QueryTab>, cx: &App) -> PopupMenu {
     let this = tab.read(cx);
-    let current = this.target.as_ref().map(|target| target.connection);
+    let current = this.target.as_ref().map(|target| target.connection.id);
     let saved = this.connections.read(cx).list().unwrap_or_default();
     let menu = saved.iter().fold(scrolling(menu), |menu, connection| {
         let id = connection.id;
@@ -757,32 +900,55 @@ fn choice(
 
 impl Render for QueryTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = cx.weak_entity();
         let editor = Editor::new(&self.editor)
             .aria_label(self.title())
             .bordered(false)
             .p_0()
             .h(relative(1.))
             .font_family(cx.theme().mono_font_family.clone())
-            .text_size(cx.theme().mono_font_size);
+            .text_size(cx.theme().mono_font_size)
+            .context_menu(move |menu, _, cx| Self::editor_menu(&tab, menu, cx));
+        let editor = div()
+            .size_full()
+            .capture_action(
+                cx.listener(|this, _: &Paste, window, cx| this.before_paste(window, cx)),
+            )
+            .child(editor);
+        let is_query = self.document.kind == Kind::Sql;
+        let toolbar = h_flex()
+            .h_9()
+            .px_2()
+            .gap_1()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(match is_query {
+                true => self.render_toolbar(cx).into_any_element(),
+                false => div().flex_1().into_any_element(),
+            })
+            .child(self.render_kind(cx));
+        let content = match is_query {
+            true => v_resizable("query-panels")
+                .child(
+                    resizable_panel()
+                        .size_range(px(80.)..px(4000.))
+                        .child(editor),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(240.))
+                        .size_range(px(80.)..px(4000.))
+                        .child(self.output.clone()),
+                )
+                .into_any_element(),
+            false => editor.into_any_element(),
+        };
         v_flex()
             .size_full()
-            .child(self.render_toolbar(cx))
+            .child(toolbar)
+            .children(self.render_changed(cx).filter(|_| is_query))
             .children(self.render_notice(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("query-panels")
-                        .child(
-                            resizable_panel()
-                                .size_range(px(80.)..px(4000.))
-                                .child(div().size_full().child(editor)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(240.))
-                                .size_range(px(80.)..px(4000.))
-                                .child(self.output.clone()),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

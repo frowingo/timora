@@ -8,6 +8,7 @@ mod connection;
 mod database_kind;
 mod driver;
 mod error;
+mod highlight;
 mod output;
 mod row_count;
 mod value;
@@ -22,6 +23,7 @@ pub use driver::{
     TableRowCount,
 };
 pub use error::{DriverError, ErrorKind};
+pub use highlight::{Highlighter, LineState, TokenKind};
 pub use output::{
     Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, RESULT_LIMIT, ServerMessage,
 };

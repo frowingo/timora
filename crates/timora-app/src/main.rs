@@ -17,6 +17,7 @@ use timora_drivers::SqlServer;
 
 use crate::{
     connections::{ConnectionFile, Connections, Keychain},
+    query::TabFolder,
     workspace::Workspace,
 };
 
@@ -49,9 +50,16 @@ fn main() -> std::io::Result<()> {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("Timora");
-                cx.new(|cx| Workspace::new(connections, window, cx))
+            let tabs = cx.background_spawn(async { TabFolder::open(TabFolder::standard_root()) });
+            cx.spawn(async move |cx| {
+                let tabs = tabs.await;
+                let window = cx.update(|cx| {
+                    gpui_kit::open_window(options, cx, move |window, cx| {
+                        window.set_window_title("Timora");
+                        cx.new(|cx| Workspace::new(connections, tabs, window, cx))
+                    })
+                });
+                window.await.map(|_| ())
             })
             .detach_and_log_err(cx);
         });

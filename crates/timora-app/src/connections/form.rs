@@ -1,4 +1,4 @@
-//! The dialog for adding a connection.
+//! The dialog for adding and editing a connection.
 
 use std::cell::Cell;
 
@@ -25,17 +25,23 @@ use gpui_kit::{
     px,
 };
 use secrecy::SecretString;
-use timora_core::{
-    Answer, ConnectionOptions, DriverError, ErrorKind, EventKind, RequestHandle, Session,
-};
+use timora_core::{Answer, ConnectionOptions, DriverError, ErrorKind, EventKind};
 
-use super::{ConnectionId, Connections, Problem, SavedConnection};
+use super::{ConnectionId, Connections, Opened, Problem, SavedConnection};
 
-/// Opens the dialog for a new connection.
-pub fn open_form(connections: &Entity<Connections>, window: &mut Window, cx: &mut gpui_kit::App) {
-    let form = cx.new(|cx| ConnectionForm::new(connections.clone(), window, cx));
+/// Opens the dialog for a new connection, or to change a `saved` one.
+pub fn open_form(
+    connections: &Entity<Connections>,
+    saved: Option<SavedConnection>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let title = match &saved {
+        Some(saved) => format!("Edit “{}”", saved.name),
+        None => format!("New {} connection", connections.read(cx).kind()),
+    };
+    let form = cx.new(|cx| ConnectionForm::new(connections.clone(), saved, window, cx));
     let footer = cx.new(|cx| Footer::new(form.clone(), cx));
-    let title = format!("New {} connection", connections.read(cx).kind());
     let first_build = Cell::new(true);
     let dialog = window.open_dialog(cx, {
         let form = form.clone();
@@ -66,6 +72,8 @@ pub fn open_form(connections: &Entity<Connections>, window: &mut Window, cx: &mu
 
 struct ConnectionForm {
     connections: Entity<Connections>,
+    /// The connection being edited, or `None` for a new one.
+    saved: Option<SavedConnection>,
     dialog: Option<DialogId>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -85,19 +93,20 @@ struct ConnectionForm {
 /// The last connection test. Replacing one that runs cancels it.
 enum Test {
     None,
+    /// Owns the session and the request.
     Running {
-        _session: Session,
-        _request: RequestHandle,
-        _answer: Task<()>,
+        _task: Task<()>,
     },
     Passed,
-    Failed(DriverError),
+    /// A title and a message.
+    Failed(&'static str, SharedString),
 }
 
 /// What the form holds once every field is valid.
 struct Entry {
     connection: SavedConnection,
-    password: SecretString,
+    /// `None` to use the one in the keychain.
+    password: Option<SecretString>,
 }
 
 #[derive(Default)]
@@ -109,20 +118,42 @@ struct FieldErrors {
 }
 
 impl ConnectionForm {
-    fn new(connections: Entity<Connections>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let default_port = connections.read(cx).kind().default_port();
-        let host = cx.new(|cx| InputState::new(window, cx).placeholder("localhost"));
-        let port = cx.new(|cx| {
-            InputState::new(window, cx).default_value(
-                default_port
-                    .map(|port| port.to_string())
-                    .unwrap_or_default(),
-            )
+    fn new(
+        connections: Entity<Connections>,
+        saved: Option<SavedConnection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let port = match &saved {
+            Some(saved) => Some(saved.port),
+            None => connections.read(cx).kind().default_port(),
+        };
+        let mut input = |value: Option<&str>, placeholder: &'static str| {
+            let value = value.unwrap_or_default().to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(value)
+                    .placeholder(placeholder)
+            })
+        };
+        let of_saved = saved.as_ref();
+        let host = input(of_saved.map(|saved| &*saved.host), "localhost");
+        let port = input(port.map(|port| port.to_string()).as_deref(), "");
+        let user = input(of_saved.map(|saved| &*saved.user), "");
+        let database = input(
+            of_saved.and_then(|saved| saved.database.as_deref()),
+            "Server default",
+        );
+        // A name that only repeats the server follows it.
+        let own_name = of_saved.filter(|saved| saved.name != saved.host);
+        let name = input(own_name.map(|saved| &*saved.name), "Same as server");
+        // The saved password is never read to fill the form.
+        let unchanged = if saved.is_some() { "Unchanged" } else { "" };
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(unchanged)
         });
-        let user = cx.new(|cx| InputState::new(window, cx));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let database = cx.new(|cx| InputState::new(window, cx).placeholder("Server default"));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Same as server"));
         let changes = [&host, &port, &user, &password, &database]
             .map(|input| {
                 cx.subscribe(input, |this: &mut Self, _, event, cx| {
@@ -141,7 +172,10 @@ impl ConnectionForm {
             password,
             database,
             name,
-            trust_server_certificate: false,
+            trust_server_certificate: saved
+                .as_ref()
+                .is_some_and(|saved| saved.trust_server_certificate),
+            saved,
             checked: false,
             test: Test::None,
             saving: false,
@@ -171,7 +205,7 @@ impl ConnectionForm {
             host: host.is_empty().then_some("Enter a server."),
             port: port.is_none().then_some("Enter 1 to 65535."),
             user: user.is_empty().then_some("Enter a user name."),
-            password: password.is_empty().then_some("Enter a password."),
+            password: (password.is_empty() && self.saved.is_none()).then_some("Enter a password."),
         };
         let (None, Some(port), None, None) = (errors.host, port, errors.user, errors.password)
         else {
@@ -179,7 +213,10 @@ impl ConnectionForm {
         };
         Ok(Entry {
             connection: SavedConnection {
-                id: ConnectionId::new(),
+                id: self
+                    .saved
+                    .as_ref()
+                    .map_or_else(ConnectionId::new, |saved| saved.id),
                 name: Some(text(&self.name))
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| host.clone()),
@@ -190,7 +227,7 @@ impl ConnectionForm {
                 user,
                 trust_server_certificate: self.trust_server_certificate,
             },
-            password: SecretString::from(password.to_string()),
+            password: (!password.is_empty()).then(|| SecretString::from(password.to_string())),
         })
     }
 
@@ -211,42 +248,36 @@ impl ConnectionForm {
         else {
             return;
         };
-        let options = ConnectionOptions {
-            host: connection.host,
-            port: connection.port,
-            database: connection.database,
-            user: connection.user,
-            password,
-            trust_server_certificate: connection.trust_server_certificate,
+        let opening = match password {
+            Some(password) => {
+                let options = ConnectionOptions {
+                    host: connection.host,
+                    port: connection.port,
+                    database: connection.database,
+                    user: connection.user,
+                    password,
+                    trust_server_certificate: connection.trust_server_certificate,
+                };
+                Task::ready(Ok(self.connections.read(cx).test(options)))
+            }
+            None => self
+                .connections
+                .update(cx, |connections, cx| connections.open(&connection, cx)),
         };
-        let (session, request, mut events) = self.connections.read(cx).test(options);
-        let id = request.id();
-        let answer = cx.spawn(async move |this, cx| {
-            let result = loop {
-                match events.recv().await {
-                    Some(event) if event.request == id => {
-                        if let EventKind::Finished(result) = event.kind {
-                            break result;
-                        }
-                    }
-                    Some(_) => {}
-                    None => break Err(DriverError::connection_lost()),
-                }
+        let task = cx.spawn(async move |this, cx| {
+            let result = match opening.await {
+                Ok(opened) => answer(opened).await.map_err(|error| describe(&error)),
+                Err(Problem { title, message }) => Err((title, message)),
             };
             let _ = this.update(cx, |this, cx| {
                 this.test = match result {
-                    Ok(Answer::Connected) => Test::Passed,
-                    Ok(_) => Test::Failed(DriverError::connection_lost()),
-                    Err(error) => Test::Failed(error),
+                    Ok(()) => Test::Passed,
+                    Err((title, message)) => Test::Failed(title, message),
                 };
                 cx.notify();
             });
         });
-        self.test = Test::Running {
-            _session: session,
-            _request: request,
-            _answer: answer,
-        };
+        self.test = Test::Running { _task: task };
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,9 +292,12 @@ impl ConnectionForm {
             return;
         };
         self.saving = true;
-        let save = self.connections.update(cx, |connections, cx| {
-            connections.add(connection, &password, cx)
-        });
+        let save = self
+            .connections
+            .update(cx, |connections, cx| match (&self.saved, password) {
+                (None, Some(password)) => connections.add(connection, &password, cx),
+                (_, password) => connections.change(connection, password, cx),
+            });
         // Detached, so that closing the dialog does not stop it halfway.
         cx.spawn_in(window, async move |this, cx| {
             let Err(error) = save.await else {
@@ -301,6 +335,7 @@ impl ConnectionForm {
                 .label(label)
                 .child(Input::new(input).id(id).aria_label(label))
         };
+        let keeps_password = self.saved.is_some();
         let password = Input::new(&self.password)
             .id("connection-password")
             .aria_label("Password")
@@ -326,6 +361,9 @@ impl ConnectionForm {
                     .label("Password")
                     .child(password)
                     .col_span(2)
+                    .when(keeps_password, |field| {
+                        field.description("Leave empty to keep the saved password.")
+                    })
                     .when_some(errors.password, |field, error| field.error(error)),
             )
             .child(field("Database", "connection-database", &self.database).col_span(2))
@@ -353,20 +391,38 @@ impl ConnectionForm {
         if let Some(error) = &self.save_error {
             return Some(("Connection not saved", error.clone()));
         }
-        let Test::Failed(error) = &self.test else {
-            return None;
-        };
-        let advice = match error.kind {
-            ErrorKind::Connect => " Check the server name, the port and your network.",
-            ErrorKind::Authentication => " Check the user name and password.",
-            ErrorKind::Certificate => {
-                " If you know this server, turn on “Trust server certificate”."
-            }
-            _ => "",
-        };
-        let Problem { title, message } = Problem::from(error);
-        Some((title, format!("{message}{advice}").into()))
+        match &self.test {
+            Test::Failed(title, message) => Some((title, message.clone())),
+            _ => None,
+        }
     }
+}
+
+/// Waits until the server has accepted the connection, and closes it.
+async fn answer((_session, request, mut events): Opened) -> Result<(), DriverError> {
+    while let Some(event) = events.recv().await {
+        if event.request == request.id()
+            && let EventKind::Finished(result) = event.kind
+        {
+            return match result? {
+                Answer::Connected => Ok(()),
+                _ => Err(DriverError::connection_lost()),
+            };
+        }
+    }
+    Err(DriverError::connection_lost())
+}
+
+/// A title, and a message that says what to try.
+fn describe(error: &DriverError) -> (&'static str, SharedString) {
+    let advice = match error.kind {
+        ErrorKind::Connect => " Check the server name, the port and your network.",
+        ErrorKind::Authentication => " Check the user name and password.",
+        ErrorKind::Certificate => " If you know this server, turn on “Trust server certificate”.",
+        _ => "",
+    };
+    let Problem { title, message } = Problem::from(error);
+    (title, format!("{message}{advice}").into())
 }
 
 impl Render for ConnectionForm {
@@ -410,7 +466,7 @@ impl Footer {
         let status = match form.test {
             Test::Running { .. } => "Connecting",
             Test::Passed => "Connected",
-            Test::None | Test::Failed(_) => "",
+            Test::None | Test::Failed(..) => "",
         };
         h_flex()
             .w_full()
