@@ -22,8 +22,8 @@ another and stop at the first error. The user sees how many were saved, and the 
 stays in the table. A value keeps its type, as long as the text fits it. Columns come from
 the documents on the screen, because a collection has no fixed ones.
 
-**Not included.** Deleting rows, changing a primary key, and changing the design of a
-table. Nobody asked for them yet, and each can destroy more than one cell. A query can do it
-on SQL Server.
+**Not included.** Deleting rows, and changing the design of a table. Nobody asked for them
+yet, and each can destroy more than one cell. A query can do it on SQL Server. The `_id` of a
+document cannot be changed, because MongoDB does not allow it.
 
 **Revisit when** users ask for one of these.
