@@ -165,6 +165,7 @@ fn options() -> ConnectionOptions {
         user: String::new(),
         password: String::new().into(),
         trust_server_certificate: false,
+        mongodb: Default::default(),
     }
 }
 

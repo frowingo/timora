@@ -3,6 +3,8 @@
 //!
 //! See `docs/architecture.md` for the rules every driver must follow.
 
+mod mongo;
 mod sql_server;
 
+pub use mongo::MongoDb;
 pub use sql_server::SqlServer;

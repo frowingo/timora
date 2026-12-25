@@ -12,6 +12,7 @@ name = "timora"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
 dirs.workspace = true

@@ -85,6 +85,7 @@ async fn start() -> Result<Option<Container>, String> {
                 user: "sa".into(),
                 password: password.clone().into(),
                 trust_server_certificate: true,
+                mongodb: Default::default(),
             };
             match SqlServer.connect(&options).await {
                 Ok(_) => {

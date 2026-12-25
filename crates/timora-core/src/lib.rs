@@ -16,7 +16,7 @@ mod value;
 pub use bridge::{
     Answer, DriverRuntime, Event, EventKind, Events, RequestHandle, RequestId, Session,
 };
-pub use connection::{ConnectionOptions, ConnectionString};
+pub use connection::{ConnectionOptions, ConnectionString, MongoDbSettings};
 pub use database_kind::DatabaseKind;
 pub use driver::{
     Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Table,

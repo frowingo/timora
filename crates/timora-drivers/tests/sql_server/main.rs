@@ -227,6 +227,7 @@ async fn a_closed_port_is_a_connect_error() {
         user: "nobody".into(),
         password: String::new().into(),
         trust_server_certificate: true,
+        mongodb: Default::default(),
     };
 
     let error = Database::open(&options).await.err().unwrap();

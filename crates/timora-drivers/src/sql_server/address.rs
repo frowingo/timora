@@ -3,7 +3,7 @@
 
 use std::iter::Peekable;
 
-use timora_core::ConnectionString;
+use timora_core::{ConnectionString, MongoDbSettings};
 
 /// Splits `tcp:host,port`. No error repeats the text, because it can be a
 /// connection string that got into the wrong field.
@@ -131,6 +131,7 @@ impl Setting {
 fn read(text: &str) -> Result<ConnectionString, String> {
     let mut host = None;
     let mut result = ConnectionString {
+        mongodb: MongoDbSettings::default(),
         host: String::new(),
         port: None,
         database: None,

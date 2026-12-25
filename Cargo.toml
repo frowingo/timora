@@ -21,7 +21,20 @@ gpui-kit = "=1.1.0"
 # according to its README, the macOS system library does not work with SQL Server.
 tiberius = { version = "=0.13.0", default-features = false, features = ["rustls", "tds80"] }
 
+# See docs/decisions/0013-mongodb.md. Without the parts that only write, encrypt
+# fields or sign in to clouds.
+mongodb = { version = "3.11", default-features = false, features = [
+    "bson-3",
+    "compat-3-3-0",
+    "dns-resolver",
+    "rustls-tls",
+] }
+
 async-trait = "0.1"
+# The version that `mongodb` uses, for its conversion from and to JSON.
+bson = { version = "3", features = ["serde_json-1"] }
+base64 = "0.22"
+percent-encoding = "2"
 calamine = "0.41"
 # For files that are not UTF-8. Both are from the makers of Firefox.
 chardetng = "1"

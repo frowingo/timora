@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ConnectionOptions, ConnectionString, DatabaseKind, DriverError, Highlighter, QueryOutput,
-    RowCount,
+    ConnectionOptions, ConnectionString, DatabaseKind, DriverError, Highlighter, MongoDbSettings,
+    QueryOutput, RowCount,
 };
 
 /// The row limit of a query unless the user chooses another.
@@ -38,6 +38,17 @@ pub trait Driver: Send + Sync {
     /// something else. It can contain a password, so the error, which is for
     /// the user, must not repeat any of it.
     fn connection_string(&self, _text: &str) -> Option<Result<ConnectionString, String>> {
+        None
+    }
+
+    /// Whether these settings are ones it knows. The error is for the user.
+    fn check_settings(&self, _settings: &MongoDbSettings) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// A query that shows what is in a table or collection. `None` if the
+    /// interface should not offer that.
+    fn browse(&self, _table: &Table) -> Option<String> {
         None
     }
 
