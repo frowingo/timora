@@ -9,8 +9,11 @@ use crate::{
         self, CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, OpenFile, RunQuery,
         SaveQuery, SaveQueryAs,
     },
-    theme::{self, AppTheme, UseMonarch, UseMorpho},
-    workspace::{self, Search, ToggleResults, ToggleSidebar},
+    theme::{
+        self, AppTheme, Appearance, UseDarkAppearance, UseLightAppearance, UseMonarch, UseMorpho,
+        UseSystemAppearance,
+    },
+    workspace::{self, OpenSettings, Search, ToggleResults, ToggleSidebar},
 };
 
 actions!(timora, [Quit]);
@@ -40,6 +43,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
         KeyBinding::new(shortcut!("p"), Search, None),
+        KeyBinding::new(shortcut!(","), OpenSettings, None),
         KeyBinding::new(shortcut!("shift-n"), AddConnection, None),
         KeyBinding::new(shortcut!("w"), CloseQuery, None),
         KeyBinding::new(shortcut!("o"), OpenFile, None),
@@ -61,9 +65,13 @@ pub fn init(cx: &mut App) {
 /// Builds the menu bar. The theme in use has a mark, so this has to run again
 /// after another one was chosen.
 pub fn set_menus(cx: &mut App) {
-    let chosen = theme::chosen(cx);
+    let (chosen, appearance) = (theme::chosen(cx), theme::appearance(cx));
     cx.set_menus(vec![
-        Menu::new("Timora").items([MenuItem::action("Quit Timora", Quit)]),
+        Menu::new("Timora").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Timora", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("New Query", NewQuery),
             MenuItem::action("Open…", OpenFile),
@@ -89,6 +97,16 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::action("Morpho", UseMorpho).checked(chosen == AppTheme::Morpho),
                 MenuItem::action("Monarch", UseMonarch).checked(chosen == AppTheme::Monarch),
             ])),
+            MenuItem::submenu(
+                Menu::new("Appearance").items([
+                    MenuItem::action("Same as System", UseSystemAppearance)
+                        .checked(appearance == Appearance::System),
+                    MenuItem::action("Light", UseLightAppearance)
+                        .checked(appearance == Appearance::Light),
+                    MenuItem::action("Dark", UseDarkAppearance)
+                        .checked(appearance == Appearance::Dark),
+                ]),
+            ),
         ]),
     ]);
 }

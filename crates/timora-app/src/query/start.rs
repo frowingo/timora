@@ -10,11 +10,7 @@ use gpui_kit::{
 };
 
 use super::{NewQuery, OpenFile, QueryPane};
-use crate::{
-    connections::{AddConnection, open_form},
-    icons, keys, theme,
-    workspace::Search,
-};
+use crate::{connections::AddConnection, icons, keys, theme, workspace::Search};
 
 impl QueryPane {
     pub(super) fn render_start(
@@ -72,7 +68,8 @@ impl QueryPane {
                             window,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
-                            open_form(&this.connections, None, window, cx);
+                            this.start_focus.focus(window, cx);
+                            window.dispatch_action(Box::new(AddConnection), cx);
                         })),
                     ),
             )

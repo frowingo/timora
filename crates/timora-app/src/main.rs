@@ -7,6 +7,7 @@ mod icons;
 mod keys;
 mod query;
 mod search;
+mod settings;
 #[cfg(test)]
 mod testing;
 mod theme;

@@ -1,8 +1,7 @@
 # Design
 
 How Timora should look: an icon, two themes and the frame of the main window.
-The themes, the window and the start screen are in the app. The icon and the
-activity bar are not. The steps are in [`docs/roadmap.md`](../roadmap.md),
+The themes, the window and the start screen are in the app. The icon is not. The steps are in [`docs/roadmap.md`](../roadmap.md),
 under "Interface design".
 
 The editable drawings are on a
@@ -92,5 +91,5 @@ The app differs from the pictures in these points:
 - The strip of the kit that selects a row is left of the row numbers.
 - `Table | JSON` stands next to Export for documents.
 
-Not built yet, so leave each out until it works: Files, History and
-Settings. An activity bar with one button has no use, so it comes with the second.
+Not built yet, so leave each out until it works: Files and History.
+The settings hold the theme and whether it is light or dark.

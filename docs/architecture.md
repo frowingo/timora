@@ -198,13 +198,17 @@ every open session stays where it is until the user reconnects
 ## Window and themes
 
 The look is described in `docs/design/README.md`. `Workspace` draws the title bar, the
-sidebar and the status bar; the rest belongs to `QueryPane`.
+activity bar, the sidebar and the status bar; the rest belongs to `QueryPane`.
 
 - `theme.rs` loads the theme sets from `docs/design/themes`, which are compiled into
   the app, and has the app's own colours (`theme::colors`). A test compares those with
   `app-tokens.json`. No other module names a colour that is not in `cx.theme()`.
-- The mode follows the system. The theme is chosen in the menu View > Theme and kept in
-  `settings.json`, next to `connections.json`. A file that cannot be read means Morpho.
+- The activity bar chooses the `View` that the sidebar shows: the connections or the
+  settings (`settings.rs`). Another view needs a variant and a button there.
+- The theme, and whether it is light, dark or follows the system, is chosen in the
+  settings, the View menu or the search. `ThemeChoice` holds it and writes it to
+  `settings.json`, next to `connections.json`. A file that cannot be read means Morpho
+  in the mode of the system.
 - `search.rs` finds tables and commands. It asks no server: tables come from the lists
   the explorer has loaded, so those of a database nobody expanded are missing, which
   the search says. Choosing a table selects it in the sidebar, and also opens it if its
@@ -212,7 +216,6 @@ sidebar and the status bar; the rest belongs to `QueryPane`.
 - Hiding the sidebar or the results moves the focus to the query. Shortcuts do
   nothing while something that is not drawn has the focus.
 - The menu bar is built again after a choice, because the theme in use has a mark.
-  There is no menu bar on Linux, so there the theme is chosen in the search.
 
 ## Explorer
 
