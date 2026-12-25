@@ -8,6 +8,10 @@ use crate::{Column, Document, DriverError, Row, bridge::EventSink};
 /// the memory of the app.
 pub const MESSAGE_LIMIT: usize = 1_000;
 
+/// The most tables or lists of documents delivered for one query. Empty ones do
+/// not count towards the row limit, and a loop can return any number of them.
+pub const RESULT_LIMIT: usize = 100;
+
 const BATCH_SIZE: usize = 200;
 
 /// How long a row may wait for its batch to fill up.
@@ -25,6 +29,8 @@ pub enum QueryEvent {
     Message(ServerMessage),
     /// There are more messages than [`MESSAGE_LIMIT`]; the rest is dropped.
     MessageLimitReached,
+    /// There are more results than [`RESULT_LIMIT`]; the rest is dropped.
+    ResultLimitReached,
     /// There are more rows than the limit; the rest is dropped. The query may
     /// still be running.
     RowLimitReached(usize),
@@ -67,6 +73,7 @@ pub struct QueryOutput {
     row_limit: usize,
     rows: usize,
     messages: usize,
+    results: usize,
 }
 
 enum Batch {
@@ -83,17 +90,22 @@ impl QueryOutput {
             row_limit,
             rows: 0,
             messages: 0,
+            results: 0,
         }
     }
 
     pub async fn start_table(&mut self, columns: Vec<Column>) -> Result<(), Interrupted> {
-        self.flush().await?;
+        if !self.admit_result().await? {
+            return Ok(());
+        }
         self.batch = Batch::Rows(Vec::new());
         self.sink.query(QueryEvent::TableStarted(columns)).await
     }
 
     pub async fn start_documents(&mut self) -> Result<(), Interrupted> {
-        self.flush().await?;
+        if !self.admit_result().await? {
+            return Ok(());
+        }
         self.batch = Batch::Documents(Vec::new());
         self.sink.query(QueryEvent::DocumentsStarted).await
     }
@@ -168,9 +180,19 @@ impl QueryOutput {
         self.sink.query(event).await
     }
 
+    /// Counts a result and reports the limit when the first one is over it.
+    async fn admit_result(&mut self) -> Result<bool, Interrupted> {
+        self.flush().await?;
+        self.results += 1;
+        if self.results == RESULT_LIMIT + 1 {
+            self.sink.query(QueryEvent::ResultLimitReached).await?;
+        }
+        Ok(self.results <= RESULT_LIMIT)
+    }
+
     /// Counts a row and reports the limit when the first one is over it.
     async fn admit(&mut self) -> Result<bool, Interrupted> {
-        if self.row_limit_reached() {
+        if self.row_limit_reached() || self.results > RESULT_LIMIT {
             return Ok(false);
         }
         self.rows += 1;

@@ -16,8 +16,9 @@ window there, see [below](#without-a-display).
 ## SQL Server tests
 
 `cargo test -p timora-drivers` starts SQL Server 2022 in a container and removes
-it at the end. `timora-app` does the same for one test of the connection form. The first run downloads the image. Each run has its own
-container, port and random password, so runs do not disturb each other.
+it at the end. `timora-app` does the same for its tests of the connection form,
+the explorer and queries. The first run downloads the image. Each run has its
+own container, port and random password, so runs do not disturb each other.
 
 Without Docker these tests print `SKIPPED` and pass. Set
 `TIMORA_REQUIRE_DOCKER=1` to make that a failure, as CI does on Linux. A cloud

@@ -25,6 +25,9 @@ const TARGET: &str = "tiberius::tds::stream::token";
 /// them apart. The integration tests fail if an upgrade or a patch moves it.
 const INFO_LINE: u32 = 404;
 
+/// The line that reports changes of the session, such as another database.
+const CHANGE_LINE: u32 = 397;
+
 /// The messages of one request.
 #[derive(Default)]
 pub(super) struct Messages {
@@ -42,9 +45,17 @@ struct Shared {
 struct State {
     waiting: Vec<ServerMessage>,
     failed: bool,
+    database: Option<String>,
 }
 
 impl Messages {
+    /// `database` is the one the request starts in.
+    pub(super) fn new(database: Option<String>) -> Self {
+        let messages = Self::default();
+        messages.shared.lock().database = database;
+        messages
+    }
+
     /// Must be active whenever `tiberius` reads a response.
     pub(super) fn subscriber(&self) -> Dispatch {
         self.subscriber
@@ -60,6 +71,11 @@ impl Messages {
     pub(super) fn take(&self) -> Vec<ServerMessage> {
         std::mem::take(&mut self.shared.lock().waiting)
     }
+
+    /// The database the request has changed to, or else the one it started in.
+    pub(super) fn database(&self) -> Option<String> {
+        self.shared.lock().database.clone()
+    }
 }
 
 impl Shared {
@@ -72,7 +88,7 @@ struct Listener(Arc<Shared>);
 
 impl Subscriber for Listener {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target() == TARGET && kind(metadata).is_some()
+        metadata.target() == TARGET && (kind(metadata).is_some() || is_change(metadata))
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
@@ -80,13 +96,16 @@ impl Subscriber for Listener {
     }
 
     fn event(&self, event: &Event<'_>) {
-        let Some(kind) = kind(event.metadata()) else {
-            return;
-        };
         let mut text = Text::default();
         event.record(&mut text);
 
         let mut state = self.0.lock();
+        let Some(kind) = kind(event.metadata()) else {
+            if let Some(new) = new_database(&text.0, state.database.as_deref()) {
+                state.database = Some(new.to_owned());
+            }
+            return;
+        };
         // tiberius returns the first error as the result of the query.
         if kind == MessageKind::Error && !std::mem::replace(&mut state.failed, true) {
             return;
@@ -114,6 +133,20 @@ fn kind(metadata: &Metadata<'_>) -> Option<MessageKind> {
         Level::DEBUG if metadata.line() == Some(INFO_LINE) => Some(MessageKind::Info),
         _ => None,
     }
+}
+
+fn is_change(metadata: &Metadata<'_>) -> bool {
+    *metadata.level() == Level::DEBUG && metadata.line() == Some(CHANGE_LINE)
+}
+
+/// Reads `Database change from 'old' to 'new'`. Knowing the old name keeps a new
+/// one that contains quotes whole.
+fn new_database<'a>(change: &'a str, old: Option<&str>) -> Option<&'a str> {
+    let names = change.strip_prefix("Database change from '")?;
+    let new = old
+        .and_then(|old| names.strip_prefix(old)?.strip_prefix("' to '"))
+        .or_else(|| Some(names.rsplit_once("' to '")?.1))?;
+    new.strip_suffix('\'')
 }
 
 #[derive(Default)]

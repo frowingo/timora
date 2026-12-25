@@ -5,7 +5,8 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 use crate::{
     connections::AddConnection,
     explorer,
-    query::{CloseQuery, NewQuery},
+    query::{CancelQuery, CloseQuery, NewQuery, RunQuery},
+    workspace,
 };
 
 actions!(timora, [Quit]);
@@ -34,6 +35,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("q"), Quit, None),
         KeyBinding::new(shortcut!("t"), NewQuery, None),
         KeyBinding::new(shortcut!("w"), CloseQuery, None),
+        // `None` beats every context, and in the explorer F5 refreshes.
+        KeyBinding::new("f5", RunQuery, Some(workspace::KEY_CONTEXT)),
+        KeyBinding::new(shortcut!("enter"), RunQuery, None),
+        KeyBinding::new(shortcut!("."), CancelQuery, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![
@@ -43,6 +48,10 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Close Query", CloseQuery),
             MenuItem::separator(),
             MenuItem::action("Add Connection…", AddConnection),
+        ]),
+        Menu::new("Query").items([
+            MenuItem::action("Run Query", RunQuery),
+            MenuItem::action("Cancel Query", CancelQuery),
         ]),
     ]);
 }

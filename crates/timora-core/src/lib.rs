@@ -22,6 +22,8 @@ pub use driver::{
     TableRowCount,
 };
 pub use error::{DriverError, ErrorKind};
-pub use output::{Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, ServerMessage};
+pub use output::{
+    Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, RESULT_LIMIT, ServerMessage,
+};
 pub use row_count::RowCount;
 pub use value::{Column, Document, Row, Value};
