@@ -113,10 +113,7 @@ impl Outcome {
 }
 
 fn info(text: &str) -> ServerMessage {
-    ServerMessage {
-        kind: MessageKind::Info,
-        text: text.into(),
-    }
+    ServerMessage::info(text)
 }
 
 #[tokio::test]
@@ -414,6 +411,7 @@ async fn messages_arrive_in_order_and_errors_have_a_line() {
         ]
     );
     assert_eq!(outcome.messages()[3].kind, MessageKind::Error);
+    assert_eq!(outcome.messages()[3].code, Some(50000));
     let error = outcome.error();
     assert_eq!(error.kind, ErrorKind::Server);
     assert_eq!((error.code, error.line), (Some(8134), Some(6)));
@@ -474,4 +472,106 @@ async fn a_connection_the_server_closes_ends_the_session() {
     let outcome = victim.finish(&request).await;
     assert_eq!(outcome.error().kind, ErrorKind::ConnectionLost);
     assert_eq!(victim.next().await, None);
+}
+
+#[tokio::test]
+async fn statements_say_how_many_rows_they_changed() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+
+    let outcome = database
+        .run(
+            "CREATE TABLE #t (id int PRIMARY KEY);
+             INSERT #t SELECT TOP 1500 ROW_NUMBER() OVER (ORDER BY object_id) FROM sys.all_columns;
+             UPDATE #t SET id = id WHERE id = 1;
+             UPDATE #t SET id = id WHERE id = 0;
+             SELECT TOP 2 id FROM #t;
+             DECLARE @id int; SELECT @id = 1;
+             MERGE #t USING (VALUES (1), (-1)) AS s (id) ON #t.id = s.id
+                 WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (id);
+             EXEC ('DELETE #t WHERE id < 4');
+             SET NOCOUNT ON;
+             DELETE #t;
+             SET NOCOUNT OFF;",
+        )
+        .await;
+    assert_eq!(outcome.result, Ok(Answer::QueryDone));
+    let changes = ["1,500 rows inserted", "1 row updated", "0 rows updated"];
+    let more = ["2 rows changed", "3 rows deleted"];
+    let expected: Vec<_> = changes.iter().chain(&more).map(|text| info(text)).collect();
+    assert_eq!(outcome.messages(), expected);
+
+    let outcome = database
+        .run("INSERT #t VALUES (1), (2); INSERT #t VALUES (1)")
+        .await;
+    assert_eq!(outcome.error().code, Some(2627));
+    let texts: Vec<_> = outcome.messages().into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        texts,
+        ["2 rows inserted", "The statement has been terminated."]
+    );
+}
+
+#[tokio::test]
+async fn a_script_runs_batch_by_batch_in_one_session() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+
+    // CREATE PROCEDURE must be the first statement of a batch.
+    let outcome = database
+        .run(
+            "CREATE TABLE #t (id int IDENTITY, note varchar(10))
+GO
+CREATE PROCEDURE #add AS INSERT #t VALUES ('
+GO
+')
+GO
+EXEC #add
+go 3 -- times
+SELECT COUNT(*) FROM #t",
+        )
+        .await;
+    assert_eq!(outcome.result, Ok(Answer::QueryDone));
+    assert_eq!(outcome.rows(), [[Value::Int(3)]]);
+    assert_eq!(outcome.messages(), vec![info("1 row inserted"); 3]);
+}
+
+#[tokio::test]
+async fn a_script_goes_on_after_a_batch_that_failed() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+
+    let outcome = database
+        .run("PRINT 'a'\nGO\n\nSELECT * FROM missing\nGO\nPRINT 'b'\nGO\nSELECT 1 / 0")
+        .await;
+
+    let messages = outcome.messages();
+    let messages: Vec<_> = messages.iter().map(|m| (m.code, m.line)).collect();
+    let (missing, division) = ((Some(208), Some(4)), (Some(8134), Some(8)));
+    assert_eq!(messages, [(None, None), missing, (None, None), division]);
+    assert_eq!(outcome.error().message, "2 of 4 batches failed.");
+
+    // A lost connection ends it.
+    let outcome = database
+        .run("RAISERROR ('gone', 20, 1) WITH LOG\nGO\nPRINT 'b'")
+        .await;
+    assert_eq!(outcome.error().kind, ErrorKind::ConnectionLost);
+    assert!(!outcome.messages().contains(&info("b")));
+}
+
+#[tokio::test]
+async fn cancelling_also_stops_the_batches_that_follow() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    database.rows("CREATE TABLE #done (id int)").await;
+
+    let query = "RAISERROR ('go', 0, 1) WITH NOWAIT; WAITFOR DELAY '00:01:00'
+GO 5
+INSERT #done VALUES (1)";
+    let request = database.session.run_query(QueryRequest::new(query));
+    database.next().await.unwrap();
+    request.cancel();
+    let outcome = database.finish(&request).await;
+    assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
+    assert_eq!(database.number("SELECT COUNT(*) FROM #done").await, 0);
 }

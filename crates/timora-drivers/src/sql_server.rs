@@ -1,5 +1,6 @@
 //! SQL Server, through `tiberius`.
 
+mod batches;
 mod catalog;
 mod messages;
 mod value;
@@ -12,7 +13,7 @@ use secrecy::ExposeSecret;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem, error::Error};
 use timora_core::{
     Capabilities, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError, ErrorKind,
-    Interrupted, QueryLanguage, QueryOutput, Row, Scope, Table, TableRowCount,
+    Interrupted, QueryLanguage, QueryOutput, Row, Scope, ServerMessage, Table, TableRowCount,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{
@@ -21,6 +22,7 @@ use tokio_util::{
 };
 use tracing::instrument::WithSubscriber;
 
+use batches::Batch;
 use messages::Messages;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -74,6 +76,7 @@ type SqlClient = Client<Compat<TcpStream>>;
 
 /// Connects and returns the database the server chose.
 async fn connect(options: &ConnectionOptions) -> tiberius::Result<(SqlClient, Option<String>)> {
+    messages::keep_listening();
     let tcp = TcpStream::connect((options.host.as_str(), options.port)).await?;
     tcp.set_nodelay(true)?;
     let mut client = Client::connect(config(options), tcp.compat_write()).await?;
@@ -178,11 +181,55 @@ impl Connection for SqlServerConnection {
         output: &mut QueryOutput,
         cancel: &CancellationToken,
     ) -> Result<(), DriverError> {
-        self.run(text, Target::Output(output), cancel).await
+        let batches = batches::split(text);
+        if let [batch] = batches.as_slice()
+            && batch.repeat == 1
+        {
+            return self.run_batch(batch, output, cancel).await;
+        }
+
+        // Like Microsoft's tools, go on after a batch that failed. Its error is
+        // a message, so that it stands between the messages of the others.
+        let (mut failed, mut total) = (0_u64, 0_u64);
+        for batch in &batches {
+            for _ in 0..batch.repeat {
+                if cancel.is_cancelled() {
+                    return Err(DriverError::cancelled());
+                }
+                total += 1;
+                match self.run_batch(batch, output, cancel).await {
+                    Err(error) if error.kind == ErrorKind::Server => {
+                        failed += 1;
+                        output.message(ServerMessage::from(error)).await?;
+                    }
+                    result => result?,
+                }
+            }
+        }
+        if failed == 0 {
+            return Ok(());
+        }
+        Err(DriverError::new(
+            ErrorKind::Server,
+            format!("{failed} of {total} batches failed."),
+        ))
     }
 }
 
 impl SqlServerConnection {
+    async fn run_batch(
+        &mut self,
+        batch: &Batch<'_>,
+        output: &mut QueryOutput,
+        cancel: &CancellationToken,
+    ) -> Result<(), DriverError> {
+        let result = self.run(batch.text, Target::Output(output), cancel).await;
+        result.map_err(|error| DriverError {
+            line: error.line.map(|line| line + batch.lines_above),
+            ..error
+        })
+    }
+
     /// Runs one of our own queries and returns all of its rows.
     async fn fetch(
         &mut self,

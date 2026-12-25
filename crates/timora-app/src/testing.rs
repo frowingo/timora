@@ -23,8 +23,8 @@ use gpui_kit::{
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
     Capabilities, Column, Connection, ConnectionOptions, DatabaseKind, Driver, DriverError,
-    DriverRuntime, ErrorKind, MessageKind, QueryLanguage, QueryOutput, RowCount, Scope,
-    ServerMessage, Table, TableRowCount, Value,
+    DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, RowCount, Scope, ServerMessage, Table,
+    TableRowCount, Value,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -133,7 +133,7 @@ impl Passwords for MemoryPasswords {
 /// A server in memory. The tests change `state` and see what was asked.
 ///
 /// Its queries are scripts, with one of these commands per line: `columns a,b`,
-/// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `print text`, `fail`, `use shop`, `lose` to end the
+/// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `print text`, `error text` for one that does not end the query, `fail`, `use shop`, `lose` to end the
 /// connection, and `wait` with a name that can be held.
 ///
 /// Requests are named `query` with the text, `use shop`, `databases`, `schemas shop`, `tables shop.dbo` and
@@ -410,9 +410,12 @@ impl Connection for FakeConnection {
                     }
                 }
                 "print" => {
-                    let kind = MessageKind::Info;
-                    let text = rest.into();
-                    output.message(ServerMessage { kind, text }).await?;
+                    output.message(ServerMessage::info(rest)).await?;
+                }
+                "error" => {
+                    let line = u32::try_from(index + 1).ok();
+                    let error = DriverError::new(ErrorKind::Server, rest);
+                    output.message(DriverError { line, ..error }.into()).await?;
                 }
                 "wait" => {
                     output.flush().await?;

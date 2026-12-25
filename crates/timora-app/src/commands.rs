@@ -5,7 +5,7 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 use crate::{
     connections::AddConnection,
     explorer,
-    query::{CancelQuery, CloseQuery, NewQuery, RunQuery},
+    query::{CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, RunQuery},
     workspace,
 };
 
@@ -39,6 +39,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f5", RunQuery, Some(workspace::KEY_CONTEXT)),
         KeyBinding::new(shortcut!("enter"), RunQuery, None),
         KeyBinding::new(shortcut!("."), CancelQuery, None),
+        // The kit's name for its table.
+        KeyBinding::new(shortcut!("c"), CopyResult, Some("DataTable")),
+        KeyBinding::new(shortcut!("shift-c"), CopyWithNames, Some("DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![

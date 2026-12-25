@@ -41,12 +41,39 @@ pub enum QueryEvent {
 pub struct ServerMessage {
     pub kind: MessageKind,
     pub text: String,
+    /// The server's own number of an error, if the driver knows it.
+    pub code: Option<u32>,
+    /// The line of the query, starting at 1, if the driver knows it.
+    pub line: Option<u32>,
+}
+
+impl ServerMessage {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            kind: MessageKind::Info,
+            text: text.into(),
+            code: None,
+            line: None,
+        }
+    }
+}
+
+/// For an error that did not end the query.
+impl From<DriverError> for ServerMessage {
+    fn from(error: DriverError) -> Self {
+        Self {
+            kind: MessageKind::Error,
+            text: error.message,
+            code: error.code,
+            line: error.line,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageKind {
     Info,
-    /// A further error of a query that failed. The first one is its result.
+    /// An error besides the one that is the result of the query.
     Error,
 }
 

@@ -20,7 +20,8 @@ use gpui_kit::{
     px, relative,
 };
 use timora_core::{
-    Answer, DriverError, ErrorKind, Event, EventKind, QueryRequest, RequestHandle, Session,
+    Answer, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest, RequestHandle,
+    ServerMessage, Session,
 };
 
 use super::{
@@ -385,6 +386,7 @@ impl QueryTab {
             EventKind::Query(query) => {
                 let run = self.run.as_mut().and_then(|run| run.request.as_mut());
                 if run.is_some_and(answers) {
+                    let query = self.in_editor(query);
                     self.output
                         .update(cx, |output, cx| output.receive(query, window, cx));
                 }
@@ -436,7 +438,7 @@ impl QueryTab {
         {
             let lines_above = run.lines_above;
             let result = result.map(|_| ()).map_err(|error| DriverError {
-                // The server counts from the start of what it was sent.
+                // The driver counts from the start of what it was sent.
                 line: error.line.map(|line| line + lines_above),
                 ..error
             });
@@ -444,6 +446,18 @@ impl QueryTab {
         }
         self.list_databases();
         cx.notify();
+    }
+
+    /// Counts the lines of a message as the editor does.
+    fn in_editor(&self, event: QueryEvent) -> QueryEvent {
+        let lines_above = self.run.as_ref().map_or(0, |run| run.lines_above);
+        match event {
+            QueryEvent::Message(message) => QueryEvent::Message(ServerMessage {
+                line: message.line.map(|line| line + lines_above),
+                ..message
+            }),
+            other => other,
+        }
     }
 
     fn list_databases(&mut self) {

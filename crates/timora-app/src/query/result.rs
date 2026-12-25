@@ -1,11 +1,15 @@
 //! One result of a query, shown as a table.
 
-use std::fmt::{self, Write as _};
+use std::{
+    fmt::{self, Write},
+    sync::Arc,
+};
 
 use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, h_flex,
+        menu::PopupMenu,
         table::{Column, TableDelegate, TableState},
     },
     div,
@@ -13,6 +17,8 @@ use gpui_kit::{
     px,
 };
 use timora_core::{Document, Row, Value};
+
+use super::output::copy_menu;
 
 /// The most characters of a value a cell shows. A value can be megabytes long.
 const CELL_LIMIT: usize = 300;
@@ -22,21 +28,30 @@ const MEASURED_ROWS: usize = 50;
 
 pub struct ResultTable {
     columns: Vec<Column>,
-    rows: Vec<Row>,
+    /// The full names. A column shows only the start of a long one.
+    names: Vec<String>,
+    /// Shared, so that copying and exporting can work in the background without
+    /// a copy of every value.
+    rows: Vec<Arc<Row>>,
 }
 
 impl ResultTable {
     pub fn new(columns: Vec<timora_core::Column>) -> Self {
-        let columns = columns.into_iter().enumerate().map(|(index, column)| {
-            let name = match column.name.is_empty() {
+        let names: Vec<_> = columns
+            .into_iter()
+            .map(|column| match column.name.is_empty() {
                 true => "(No column name)".into(),
-                false => one_line(&column.name),
-            };
+                false => column.name,
+            })
+            .collect();
+        let columns = names.iter().enumerate().map(|(index, name)| {
+            let name = one_line(name);
             let width = width(name.chars().count());
             Column::new(index.to_string(), name).width(width)
         });
         Self {
             columns: columns.collect(),
+            names,
             rows: Vec::new(),
         }
     }
@@ -45,6 +60,7 @@ impl ResultTable {
     pub fn documents() -> Self {
         Self {
             columns: vec![Column::new("document", "Document").width(px(600.))],
+            names: vec!["Document".into()],
             rows: Vec::new(),
         }
     }
@@ -53,7 +69,7 @@ impl ResultTable {
     /// with the first ones.
     pub fn add(&mut self, rows: Vec<Row>) -> bool {
         let first = self.rows.is_empty() && !rows.is_empty();
-        self.rows.extend(rows);
+        self.rows.extend(rows.into_iter().map(Arc::new));
         if first {
             self.fit_columns();
         }
@@ -63,9 +79,26 @@ impl ResultTable {
     pub fn add_documents(&mut self, documents: Vec<Document>) -> bool {
         let rows = documents
             .into_iter()
-            .map(|document| vec![Value::Document(document)]);
+            .map(|document| Arc::new(vec![Value::Document(document)]));
         self.rows.extend(rows);
         false
+    }
+
+    /// All of it, or only some rows or columns.
+    pub fn part(&self, rows: Option<&[usize]>, columns: Option<usize>) -> Part {
+        let names = self.names.iter().enumerate();
+        let names = names.filter(|(index, _)| columns.is_none_or(|column| column == *index));
+        Part {
+            names: names.map(|(_, name)| name.clone()).collect(),
+            first_column: columns.unwrap_or(0),
+            rows: match rows {
+                None => self.rows.clone(),
+                Some(rows) => {
+                    let rows = rows.iter().filter_map(|row| self.rows.get(*row));
+                    rows.cloned().collect()
+                }
+            },
+        }
     }
 
     fn fit_columns(&mut self) {
@@ -89,6 +122,74 @@ impl ResultTable {
     fn value(&self, row: usize, column: usize) -> Option<&Value> {
         self.rows.get(row)?.get(column)
     }
+}
+
+/// Cells of a result with their column names, for use outside the interface.
+#[derive(Clone)]
+pub struct Part {
+    pub names: Vec<String>,
+    first_column: usize,
+    rows: Vec<Arc<Row>>,
+}
+
+impl Part {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The values of each row, one for each name.
+    pub fn rows(&self) -> impl Iterator<Item = &[Value]> {
+        let columns = self.first_column..self.first_column + self.names.len();
+        self.rows
+            .iter()
+            .map(move |row| row.get(columns.clone()).unwrap_or_default())
+    }
+
+    /// The cells as text that a spreadsheet splits into cells again. A single
+    /// value is left exactly as it is.
+    pub fn to_clipboard(&self, with_names: bool) -> String {
+        let mut text = String::new();
+        if self.len() == 1 && self.names.len() == 1 && !with_names {
+            let value = self.rows().next().and_then(<[Value]>::first);
+            return value.map(full).unwrap_or_default();
+        }
+        if with_names {
+            add_line(&mut text, self.names.iter().cloned());
+        }
+        for row in self.rows() {
+            add_line(&mut text, row.iter().map(full));
+        }
+        // Some programs add an empty row for the last line break.
+        text.pop();
+        text
+    }
+}
+
+fn add_line(text: &mut String, cells: impl Iterator<Item = String>) {
+    for (index, cell) in cells.enumerate() {
+        if index > 0 {
+            text.push('\t');
+        }
+        match cell.contains(['\t', '\n', '\r', '"']) {
+            true => text.push_str(&quoted(&cell)),
+            false => text.push_str(&cell),
+        }
+    }
+    text.push('\n');
+}
+
+pub fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// The whole value as text. NULL is empty.
+pub fn full(value: &Value) -> String {
+    let mut text = String::new();
+    if *value != Value::Null {
+        // Writing to a string cannot fail.
+        let _ = write_value(&mut text, value, false);
+    }
+    text
 }
 
 /// Enough for text of this length, within reason. The user can drag it wider.
@@ -140,6 +241,16 @@ impl TableDelegate for ResultTable {
         self.value(row, column).map(cell).unwrap_or_default()
     }
 
+    fn context_menu(
+        &mut self,
+        _: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        copy_menu(menu)
+    }
+
     fn render_empty(
         &mut self,
         _: &mut Window,
@@ -188,7 +299,7 @@ impl fmt::Write for Short {
 }
 
 /// `nested` values are inside a document or a list, where text needs quotes.
-fn write_value(out: &mut Short, value: &Value, nested: bool) -> fmt::Result {
+fn write_value(out: &mut impl Write, value: &Value, nested: bool) -> fmt::Result {
     match value {
         Value::Null if nested => out.write_str("null"),
         Value::Null => out.write_str("NULL"),
@@ -235,6 +346,33 @@ fn write_value(out: &mut Short, value: &Value, nested: bool) -> fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_cells_stay_in_their_place() {
+        let column = |name: &str| timora_core::Column {
+            name: name.into(),
+            type_name: "text".into(),
+        };
+        let text = |text: &str| Value::Text(text.into());
+        let mut table = ResultTable::new(vec![column("id"), column("a\tb")]);
+        let long = "x".repeat(1_000);
+        table.add(vec![
+            vec![Value::Int(1), text(&long)],
+            vec![Value::Null, text("say \"hi\"\nçığ")],
+            vec![Value::Int(3), text("")],
+        ]);
+
+        let copy =
+            |rows: &[usize], column, names| table.part(Some(rows), column).to_clipboard(names);
+        assert_eq!(copy(&[0], Some(1), false), long);
+        assert_eq!(copy(&[1], Some(1), false), "say \"hi\"\nçığ");
+        assert_eq!(copy(&[1], Some(0), false), "");
+        assert_eq!(copy(&[2], Some(0), true), "id\n3");
+        assert_eq!(
+            copy(&[1, 2], None, true),
+            "id\t\"a\tb\"\n\t\"say \"\"hi\"\"\nçığ\"\n3\t"
+        );
+    }
 
     #[test]
     fn values_are_short_and_on_one_line() {

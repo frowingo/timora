@@ -14,17 +14,20 @@ path = "src/main.rs"
 [dependencies]
 dirs.workspace = true
 gpui-kit = { workspace = true, features = ["tree-sitter-sql"] }
+rust_xlsxwriter.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 timora-core.workspace = true
 timora-drivers.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+calamine.workspace = true
+csv.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tokio-util.workspace = true
 

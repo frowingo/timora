@@ -5,8 +5,8 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::{
-    Capabilities, Column, DatabaseKind, Document, MESSAGE_LIMIT, MessageKind, QueryLanguage,
-    RESULT_LIMIT, ServerMessage, Value,
+    Capabilities, Column, DatabaseKind, Document, MESSAGE_LIMIT, QueryLanguage, RESULT_LIMIT,
+    ServerMessage, Value,
 };
 
 /// A database without schemas or estimates. The query text picks what it does.
@@ -116,9 +116,9 @@ impl Connection for FakeConnection {
             }
             Some(("messages", count)) => {
                 for index in 0..count.parse::<usize>().unwrap() {
-                    let text = index.to_string();
-                    let kind = MessageKind::Info;
-                    output.message(ServerMessage { kind, text }).await?;
+                    output
+                        .message(ServerMessage::info(index.to_string()))
+                        .await?;
                 }
                 Ok(())
             }
