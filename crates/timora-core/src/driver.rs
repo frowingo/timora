@@ -90,20 +90,11 @@ pub trait Connection: Send {
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, DriverError>;
 
-    /// Only for databases with [`Capabilities::schemas`].
-    async fn list_schemas(
-        &mut self,
-        _database: &str,
-        _cancel: &CancellationToken,
-    ) -> Result<Vec<String>, DriverError> {
-        Err(DriverError::unsupported("schemas"))
-    }
-
-    /// Tables or collections, without row counts, so that a slow count never
-    /// delays the list.
+    /// All tables or collections of a database, without row counts, so that a
+    /// slow count never delays the list.
     async fn list_tables(
         &mut self,
-        scope: &Scope,
+        database: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError>;
 
@@ -111,7 +102,7 @@ pub trait Connection: Send {
     /// databases with [`Capabilities::estimated_row_counts`].
     async fn estimate_row_counts(
         &mut self,
-        _scope: &Scope,
+        _database: &str,
         _cancel: &CancellationToken,
     ) -> Result<Vec<TableRowCount>, DriverError> {
         Err(DriverError::unsupported("estimated row counts"))
@@ -143,8 +134,9 @@ pub enum Reach {
 /// What a database can do, so the interface does not offer the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Tables are grouped in schemas inside a database.
-    pub schemas: bool,
+    /// The schema whose name is left out, because most tables are in it. `None`
+    /// for a database without schemas.
+    pub default_schema: Option<&'static str>,
     /// The server keeps row counts that are cheap to read.
     pub estimated_row_counts: bool,
     pub query_language: QueryLanguage,
@@ -190,19 +182,22 @@ impl QueryRequest {
     }
 }
 
-/// Where to look for tables.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scope {
-    pub database: String,
-    /// `None` means every schema, or a database without schemas.
-    pub schema: Option<String>,
-}
-
 /// A table or collection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Table {
     pub schema: Option<String>,
     pub name: String,
+}
+
+impl Table {
+    /// The name to show: with its schema, unless that is the default one. Two
+    /// tables of a database never have the same schema and name.
+    pub fn label(&self, default_schema: Option<&str>) -> String {
+        match self.schema.as_deref() {
+            Some(schema) if Some(schema) != default_schema => format!("{schema}.{}", self.name),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -33,6 +33,9 @@ pub struct ResultTable {
     /// Shared, so that copying and exporting can work in the background without
     /// a copy of every value.
     rows: Vec<Arc<Row>>,
+    /// The columns whose cells are on the right, so that digits line up. The
+    /// names of all columns are on the left.
+    numeric: Vec<bool>,
 }
 
 impl ResultTable {
@@ -45,6 +48,7 @@ impl ResultTable {
         });
         Self {
             columns: columns.collect(),
+            numeric: vec![false; names.len()],
             names,
             rows: Vec::new(),
         }
@@ -55,6 +59,7 @@ impl ResultTable {
         Self {
             columns: vec![Column::new("document", "Document").width(px(600.))],
             names: vec!["Document".into()],
+            numeric: vec![false],
             rows: Vec::new(),
         }
     }
@@ -96,20 +101,17 @@ impl ResultTable {
     }
 
     fn fit_columns(&mut self) {
-        for (index, column) in self.columns.iter_mut().enumerate() {
+        let columns = self.columns.iter_mut().zip(&mut self.numeric);
+        for (index, (column, numeric)) in columns.enumerate() {
             let values = self.rows.iter().take(MEASURED_ROWS);
             let values = values.filter_map(|row| row.get(index));
             let longest = values.clone().map(|value| cell(value).chars().count());
             let longest = longest.max().unwrap_or_default();
-            let numeric = values
+            *numeric = values
                 .clone()
                 .find(|value| **value != Value::Null)
                 .is_some_and(is_number);
-            let mut fitted = column.clone().width(column.width.max(width(longest)));
-            if numeric {
-                fitted = fitted.text_right();
-            }
-            *column = fitted;
+            *column = column.clone().width(column.width.max(width(longest)));
         }
     }
 
@@ -225,9 +227,11 @@ impl TableDelegate for ResultTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let value = self.value(row, column);
+        let numeric = self.numeric.get(column) == Some(&true);
         div()
             .w_full()
             .truncate()
+            .when(numeric, |this| this.text_right())
             // Text can be "NULL" too, so the difference has to be visible.
             .when(value == Some(&Value::Null), |this| {
                 this.italic().text_color(cx.theme().muted_foreground)

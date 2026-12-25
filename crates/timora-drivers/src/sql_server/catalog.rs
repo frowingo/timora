@@ -1,6 +1,6 @@
 //! The queries behind the explorer, and how to read their rows.
 
-use timora_core::{DriverError, ErrorKind, Row, RowCount, Scope, Table, TableRowCount, Value};
+use timora_core::{DriverError, ErrorKind, Row, RowCount, Table, TableRowCount, Value};
 
 /// The database that knows the others.
 pub(super) const MASTER: &str = "master";
@@ -36,52 +36,27 @@ pub(super) fn use_database(name: &str) -> String {
     format!("USE {}", identifier(name))
 }
 
-/// Leaves out the schemas every database has and hardly anyone uses: those of
-/// the fixed roles (from id 16384), the system's, and an empty `guest`.
-pub(super) fn schemas(path: &str) -> String {
-    format!(
-        "SELECT s.name FROM {path}sys.schemas s \
-         WHERE s.schema_id < 16384 AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA') \
-         AND (s.name <> 'guest' OR EXISTS \
-         (SELECT 1 FROM {path}sys.tables t WHERE t.schema_id = s.schema_id)) \
-         ORDER BY s.name"
-    )
-}
-
-pub(super) fn tables(path: &str, scope: &Scope) -> String {
+pub(super) fn tables(path: &str) -> String {
     format!(
         "SELECT s.name, t.name FROM {path}sys.tables t \
          JOIN {path}sys.schemas s ON s.schema_id = t.schema_id \
-         WHERE t.is_ms_shipped = 0{} ORDER BY s.name, t.name",
-        in_schema(scope)
+         WHERE t.is_ms_shipped = 0 ORDER BY s.name, t.name"
     )
 }
 
-pub(super) fn row_counts(path: &str, scope: &Scope) -> String {
+pub(super) fn row_counts(path: &str) -> String {
     // Index 0 is a table without a clustered index and 1 is the clustered
     // index. Others would count the same rows again.
     format!(
         "SELECT s.name, t.name, SUM(p.rows) FROM {path}sys.tables t \
          JOIN {path}sys.schemas s ON s.schema_id = t.schema_id \
          JOIN {path}sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) \
-         WHERE t.is_ms_shipped = 0{} GROUP BY s.name, t.name ORDER BY s.name, t.name",
-        in_schema(scope)
+         WHERE t.is_ms_shipped = 0 GROUP BY s.name, t.name ORDER BY s.name, t.name"
     )
-}
-
-fn in_schema(scope: &Scope) -> String {
-    match &scope.schema {
-        Some(schema) => format!(" AND s.name = {}", literal(schema)),
-        None => String::new(),
-    }
 }
 
 fn identifier(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
-}
-
-fn literal(text: &str) -> String {
-    format!("N'{}'", text.replace('\'', "''"))
 }
 
 pub(super) fn name(row: Row) -> Result<String, DriverError> {
@@ -125,6 +100,5 @@ mod tests {
     #[test]
     fn names_cannot_break_out_of_the_query() {
         assert_eq!(identifier("a]; DROP TABLE b --"), "[a]]; DROP TABLE b --]");
-        assert_eq!(literal("it's"), "N'it''s'");
     }
 }

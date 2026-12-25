@@ -3,6 +3,7 @@
 mod commands;
 mod connections;
 mod explorer;
+mod icons;
 mod query;
 #[cfg(test)]
 mod testing;

@@ -24,7 +24,7 @@ use gpui_kit::{
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
     Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
-    DriverError, DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, Reach, RowCount, Scope,
+    DriverError, DriverRuntime, ErrorKind, QueryLanguage, QueryOutput, Reach, RowCount,
     ServerMessage, Table, TableRowCount, Value,
 };
 use timora_drivers::SqlServer;
@@ -147,15 +147,14 @@ impl Passwords for MemoryPasswords {
 /// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `print text`, `error text` for one that does not end the query, `fail`, `use shop`, `lose` to end the
 /// connection, and `wait` with a name that can be held.
 ///
-/// Requests are named `query` with the text, `use shop`, `databases`, `schemas shop`, `tables shop.dbo` and
-/// `counts shop.dbo`.
+/// Requests are named `query` with the text, `use shop`, `databases`, `tables shop` and
+/// `counts shop`.
 #[derive(Default)]
 pub struct FakeDriver {
     /// Attempts to reach the host `silent` that are still waiting.
     pub waiting: Arc<AtomicUsize>,
     /// Sessions that are open.
     pub sessions: Arc<AtomicUsize>,
-    pub without_schemas: bool,
     pub state: Arc<Mutex<FakeState>>,
 }
 
@@ -214,7 +213,7 @@ impl Driver for FakeDriver {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            schemas: !self.without_schemas,
+            default_schema: Some("dbo"),
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
         }
@@ -315,13 +314,12 @@ impl FakeConnection {
         }
     }
 
-    fn tables(&self, scope: &Scope) -> Vec<(Table, u64)> {
+    fn tables(&self, database: &str) -> Vec<(Table, u64)> {
         let state = self.state.lock().unwrap();
-        let schemas = state.databases.get(&scope.database);
+        let schemas = state.databases.get(database);
         schemas
             .into_iter()
             .flatten()
-            .filter(|(schema, _)| scope.schema.as_ref().is_none_or(|wanted| wanted == *schema))
             .flat_map(|(schema, tables)| {
                 tables.iter().map(|(name, rows)| {
                     let table = Table {
@@ -350,13 +348,6 @@ fn value(text: &str) -> Value {
     }
 }
 
-fn path(scope: &Scope) -> String {
-    match &scope.schema {
-        Some(schema) => format!("{}.{schema}", scope.database),
-        None => scope.database.clone(),
-    }
-}
-
 #[async_trait]
 impl Connection for FakeConnection {
     fn is_open(&self) -> bool {
@@ -377,31 +368,15 @@ impl Connection for FakeConnection {
             .collect())
     }
 
-    async fn list_schemas(
+    async fn list_tables(
         &mut self,
         database: &str,
         cancel: &CancellationToken,
-    ) -> Result<Vec<String>, DriverError> {
-        self.ask(format!("schemas {database}"), cancel).await?;
-        self.check(database)?;
-        let state = self.state.lock().unwrap();
-        let schemas = state.databases.get(database);
-        Ok(schemas
-            .into_iter()
-            .flat_map(BTreeMap::keys)
-            .cloned()
-            .collect())
-    }
-
-    async fn list_tables(
-        &mut self,
-        scope: &Scope,
-        cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError> {
-        self.ask(format!("tables {}", path(scope)), cancel).await?;
-        self.check(&scope.database)?;
+        self.ask(format!("tables {database}"), cancel).await?;
+        self.check(database)?;
         Ok(self
-            .tables(scope)
+            .tables(database)
             .into_iter()
             .map(|(table, _)| table)
             .collect())
@@ -409,12 +384,12 @@ impl Connection for FakeConnection {
 
     async fn estimate_row_counts(
         &mut self,
-        scope: &Scope,
+        database: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<TableRowCount>, DriverError> {
-        self.ask(format!("counts {}", path(scope)), cancel).await?;
-        self.check(&scope.database)?;
-        let tables = self.tables(scope).into_iter();
+        self.ask(format!("counts {database}"), cancel).await?;
+        self.check(database)?;
+        let tables = self.tables(database).into_iter();
         Ok(tables
             .map(|(table, rows)| TableRowCount {
                 table,

@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Duration};
 use container::server;
 use timora_core::{
     Answer, ConnectionOptions, Driver as _, DriverError, DriverRuntime, ErrorKind, EventKind,
-    Events, MessageKind, QueryEvent, QueryRequest, Reach, RequestHandle, Row, RowCount, Scope,
+    Events, MessageKind, QueryEvent, QueryRequest, Reach, RequestHandle, Row, RowCount,
     ServerMessage, Session, Table, Value,
 };
 use timora_drivers::SqlServer;
@@ -235,7 +235,7 @@ async fn a_closed_port_is_a_connect_error() {
 }
 
 #[tokio::test]
-async fn lists_databases_schemas_tables_and_estimates() {
+async fn lists_databases_tables_and_estimates() {
     let Some(server) = server().await else { return };
     let mut database = Database::open(server).await.unwrap();
     // Names that break a query which does not quote them.
@@ -263,21 +263,11 @@ async fn lists_databases_schemas_tables_and_estimates() {
     };
     assert!(databases.contains(&"master".into()) && databases.contains(&name.into()));
 
-    let request = database.session.list_schemas(name);
-    assert_eq!(
-        database.finish(&request).await.result,
-        Ok(Answer::Schemas(vec!["dbo".into(), "it's".into()]))
-    );
-
     let table = |schema: &str, name: &str| Table {
         schema: Some(schema.into()),
         name: name.into(),
     };
-    let all = Scope {
-        database: name.into(),
-        schema: None,
-    };
-    let request = database.session.list_tables(all.clone());
+    let request = database.session.list_tables(name);
     assert_eq!(
         database.finish(&request).await.result,
         Ok(Answer::Tables(vec![
@@ -287,11 +277,7 @@ async fn lists_databases_schemas_tables_and_estimates() {
         ]))
     );
 
-    let one = Scope {
-        schema: Some("it's".into()),
-        ..all
-    };
-    let request = database.session.estimate_row_counts(one);
+    let request = database.session.estimate_row_counts(name);
     let answer = database.finish(&request).await.result.unwrap();
     let Answer::RowCounts(counts) = answer else {
         panic!("{answer:?}")
@@ -303,12 +289,13 @@ async fn lists_databases_schemas_tables_and_estimates() {
     assert_eq!(
         counts,
         [
+            (table("dbo", "heap"), RowCount::Estimated(1234)),
             (table("it's", "clustered"), RowCount::Estimated(50)),
             (table("it's", "empty"), RowCount::Estimated(0)),
         ]
     );
 
-    let request = database.session.list_schemas("missing");
+    let request = database.session.list_tables("missing");
     let outcome = database.finish(&request).await;
     assert_eq!(outcome.error().kind, ErrorKind::Server);
 }
