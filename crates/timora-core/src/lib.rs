@@ -19,8 +19,8 @@ pub use bridge::{
 pub use connection::{ConnectionOptions, ConnectionString};
 pub use database_kind::DatabaseKind;
 pub use driver::{
-    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Scope,
-    Table, TableRowCount,
+    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Table,
+    TableRowCount,
 };
 pub use error::{DriverError, ErrorKind};
 pub use highlight::{Highlighter, LineState, TokenKind};

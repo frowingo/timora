@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <mask id="letters">
+    <rect width="24" height="24" fill="white"/>
+    <path d="M1.5 6.2C5 8.6 19 8.6 22.5 6.2" fill="none" stroke="black" stroke-width="1.2"/>
+    <g fill="none" stroke="black" stroke-width="1.7">
+      <path d="M8 11.4H5.4Q4.1 11.4 4.1 12.8T5.4 14.2H6.4Q7.7 14.2 7.7 15.7T6.4 17.2H3.8"/>
+      <path d="M11.8 11.4Q13.8 11.4 13.8 13.4V15.2Q13.8 17.2 11.8 17.2T9.8 15.2V13.4Q9.8 11.4 11.8 11.4ZM12.2 15.6L14.4 18.4"/>
+      <path d="M16.6 10.5V17.2H20.4"/>
+    </g>
+  </mask>
+  <path mask="url(#letters)" d="M1 4.6C1 2.6 5.9 1 12 1S23 2.6 23 4.6V19.4C23 21.4 18.1 23 12 23S1 21.4 1 19.4Z"/>
+</svg>

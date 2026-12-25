@@ -9,7 +9,7 @@ use timora_drivers::SqlServer;
 use super::catalog::IDLE;
 use crate::{
     connections::SavedConnection,
-    testing::{FakeDriver, PASSWORD, Setup, Ui, container},
+    testing::{PASSWORD, Setup, Ui, container},
 };
 
 /// A saved connection called `host`, and a server with two databases.
@@ -65,36 +65,30 @@ fn wait_for_cancel(setup: &Setup, ui: &Ui, request: &str, cx: &mut TestAppContex
     });
 }
 
-/// Opens the connection, the database `shop` and its schema `dbo`.
+/// Opens the connection and the database `shop`.
 fn expand_tables(ui: &Ui, cx: &mut TestAppContext) {
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
     ui.click_row("shop", cx);
-    ui.wait_for_rows(
-        &["server, connected", "archive", "shop", "dbo", "sales"],
-        cx,
-    );
-    ui.click_row("dbo", cx);
 }
 
-const WITHOUT_COUNTS: [&str; 7] = [
+/// A schema is named only if it is not the default one.
+const WITHOUT_COUNTS: [&str; 6] = [
     "server, connected",
     "archive",
     "shop",
-    "dbo",
     "customers",
     "orders",
-    "sales",
+    "sales.leads",
 ];
 
-const WITH_COUNTS: [&str; 7] = [
+const WITH_COUNTS: [&str; 6] = [
     "server, connected",
     "archive",
     "shop",
-    "dbo",
     "customers, ~12 rows",
     "orders, ~1.2M rows",
-    "sales",
+    "sales.leads, ~3 rows",
 ];
 
 #[gpui_kit::test]
@@ -110,15 +104,7 @@ fn each_level_loads_when_it_is_expanded(cx: &mut TestAppContext) {
     ui.wait_for_rows(&WITH_COUNTS, cx);
 
     assert_eq!(setup.driver.state().password.as_deref(), Some(PASSWORD));
-    assert_eq!(
-        asked(&setup),
-        [
-            "databases",
-            "schemas shop",
-            "tables shop.dbo",
-            "counts shop.dbo"
-        ]
-    );
+    assert_eq!(asked(&setup), ["databases", "tables shop", "counts shop"]);
 
     // Closing and opening again shows what is already known.
     ui.click_row("shop", cx);
@@ -136,82 +122,87 @@ fn the_keyboard_expands_and_refreshes(cx: &mut TestAppContext) {
 
     ui.with(cx, |window, cx| window.press("down", cx));
     ui.with(cx, |window, cx| window.press("right", cx));
-    ui.wait_for_rows(&["server, connected", "archive", "dbo", "shop"], cx);
-
-    add_table(&setup, "archive", "new", "table", 1);
-    ui.with(cx, |window, cx| window.press("f5", cx));
-    ui.wait_for_rows(&["server, connected", "archive", "dbo", "new", "shop"], cx);
-}
-
-#[gpui_kit::test]
-fn a_database_without_schemas_lists_its_tables(cx: &mut TestAppContext) {
-    let mut setup = Setup::new();
-    setup.driver = Arc::new(FakeDriver {
-        without_schemas: true,
-        ..FakeDriver::default()
-    });
-    let (setup, ui, _) = setup_with(setup, "server", cx);
-
-    ui.click_row("server", cx);
-    ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
-    ui.click_row("archive", cx);
     ui.wait_for_rows(
         &["server, connected", "archive", "old, ~7 rows", "shop"],
         cx,
     );
 
-    assert_eq!(
-        asked(&setup),
-        ["databases", "tables archive", "counts archive"]
+    add_table(&setup, "archive", "new", "table", 1);
+    ui.with(cx, |window, cx| window.press("f5", cx));
+    ui.wait_for_rows(
+        &[
+            "server, connected",
+            "archive",
+            "new.table, ~1 rows",
+            "old, ~7 rows",
+            "shop",
+        ],
+        cx,
     );
 }
 
 #[gpui_kit::test]
-fn an_empty_level_says_so(cx: &mut TestAppContext) {
+fn tables_with_the_same_name_are_told_apart_and_sorted(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup("server", cx);
-    let empty = [("empty".to_owned(), Vec::new())].into();
-    setup.driver.state().databases = [("shop".to_owned(), empty)].into();
+    add_table(&setup, "archive", "Audit", "old", 1);
+    add_table(&setup, "archive", "jobs", "old", 2);
+    add_table(&setup, "archive", "dbo", "Batches", 3);
+    ui.click_row("server", cx);
+    ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
+    ui.click_row("archive", cx);
+    ui.wait_for_rows(
+        &[
+            "server, connected",
+            "archive",
+            "Audit.old, ~1 rows",
+            "Batches, ~3 rows",
+            "jobs.old, ~2 rows",
+            "old, ~7 rows",
+            "shop",
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn a_database_without_tables_says_so(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup("server", cx);
+    setup.driver.state().databases = [("shop".to_owned(), Default::default())].into();
 
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "shop"], cx);
     ui.click_row("shop", cx);
-    ui.wait_for_rows(&["server, connected", "shop", "empty"], cx);
-    ui.click_row("empty", cx);
-    ui.wait_for_rows(&["server, connected", "shop", "empty", "No tables"], cx);
+    ui.wait_for_rows(&["server, connected", "shop", "No tables"], cx);
 }
 
 #[gpui_kit::test]
 fn slow_counts_delay_neither_the_tables_nor_the_next_list(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup("server", cx);
-    hold(&setup, "counts shop.dbo");
+    hold(&setup, "counts shop");
 
     expand_tables(&ui, cx);
     ui.wait_for_rows(&WITHOUT_COUNTS, cx);
     ui.wait_until("the count to start", cx, |_| {
-        setup
-            .driver
-            .state()
-            .asked
-            .contains(&"counts shop.dbo".into())
+        setup.driver.state().asked.contains(&"counts shop".into())
     });
 
     // The session does one thing at a time, so the count has to give way.
     ui.click_row("archive", cx);
     let mut rows = WITHOUT_COUNTS.to_vec();
-    rows.insert(2, "dbo");
+    rows.insert(2, "old");
     ui.wait_for_rows(&rows, cx);
-    wait_for_cancel(&setup, &ui, "counts shop.dbo", cx);
+    wait_for_cancel(&setup, &ui, "counts shop", cx);
 
-    release(&setup, "counts shop.dbo");
+    release(&setup, "counts shop");
     let mut rows = WITH_COUNTS.to_vec();
-    rows.insert(2, "dbo");
+    rows.insert(2, "old, ~7 rows");
     ui.wait_for_rows(&rows, cx);
 }
 
 #[gpui_kit::test]
 fn failed_counts_leave_the_tables_and_say_why(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup("server", cx);
-    fail(&setup, "counts shop.dbo");
+    fail(&setup, "counts shop");
 
     expand_tables(&ui, cx);
     ui.wait_until("the problem", cx, |window| {
@@ -230,7 +221,7 @@ fn failed_counts_leave_the_tables_and_say_why(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_failed_list_can_be_retried(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup("server", cx);
-    fail(&setup, "schemas shop");
+    fail(&setup, "tables shop");
 
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
@@ -243,10 +234,7 @@ fn a_failed_list_can_be_retried(cx: &mut TestAppContext) {
 
     setup.driver.state().failing.clear();
     ui.click("retry", cx);
-    ui.wait_for_rows(
-        &["server, connected", "archive", "shop", "dbo", "sales"],
-        cx,
-    );
+    ui.wait_for_rows(&WITH_COUNTS, cx);
     assert!(!ui.has("explorer-problem", cx));
 }
 
@@ -266,11 +254,10 @@ fn refreshing_keeps_what_is_expanded_and_drops_what_is_gone(cx: &mut TestAppCont
         &[
             "server, connected",
             "shop",
-            "dbo",
             "customers, ~12 rows",
             "orders, ~1.2M rows",
             "returns, ~5 rows",
-            "sales",
+            "sales.leads, ~3 rows",
         ],
         cx,
     );
@@ -286,48 +273,42 @@ fn a_late_answer_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
 
-    hold(&setup, "schemas shop");
+    hold(&setup, "tables shop");
     ui.click_row("shop", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop", "Loading"], cx);
     ui.wait_until("the first request", cx, |_| {
-        setup.driver.state().asked.contains(&"schemas shop".into())
+        setup.driver.state().asked.contains(&"tables shop".into())
     });
     ui.click("refresh", cx);
-    wait_for_cancel(&setup, &ui, "schemas shop", cx);
+    wait_for_cancel(&setup, &ui, "tables shop", cx);
     assert_eq!(
         ui.rows(cx),
         ["server, connected", "archive", "shop", "Loading"]
     );
 
-    release(&setup, "schemas shop");
-    ui.wait_for_rows(
-        &["server, connected", "archive", "shop", "dbo", "sales"],
-        cx,
-    );
+    release(&setup, "tables shop");
+    ui.wait_for_rows(&WITH_COUNTS, cx);
 }
 
 #[gpui_kit::test]
 fn a_slow_list_can_be_cancelled(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup("server", cx);
-    hold(&setup, "schemas shop");
+    hold(&setup, "tables shop");
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "shop"], cx);
     ui.click_row("shop", cx);
     ui.wait_until("the request", cx, |_| {
-        setup.driver.state().asked.contains(&"schemas shop".into())
+        setup.driver.state().asked.contains(&"tables shop".into())
     });
 
     ui.click("cancel-loading", cx);
     assert_eq!(ui.rows(cx), ["server, connected", "archive", "shop"]);
-    wait_for_cancel(&setup, &ui, "schemas shop", cx);
+    wait_for_cancel(&setup, &ui, "tables shop", cx);
 
     // The connection still works.
-    release(&setup, "schemas shop");
+    release(&setup, "tables shop");
     ui.click_row("shop", cx);
-    ui.wait_for_rows(
-        &["server, connected", "archive", "shop", "dbo", "sales"],
-        cx,
-    );
+    ui.wait_for_rows(&WITH_COUNTS, cx);
 }
 
 #[gpui_kit::test]
@@ -466,9 +447,11 @@ fn lists_what_sql_server_contains(cx: &mut TestAppContext) {
     };
     ui.wait_until("the databases", cx, shows("explorer test"));
     ui.click_row("explorer test", cx);
-    ui.wait_until("the schemas", cx, shows("sales"));
-    ui.click_row("sales", cx);
-    ui.wait_until("the tables with estimates", cx, shows("orders, ~1.2K rows"));
+    ui.wait_until(
+        "the tables with estimates",
+        cx,
+        shows("sales.orders, ~1.2K rows"),
+    );
 }
 
 /// Creates a database with one table of 1234 rows.
@@ -555,6 +538,15 @@ fn setup_separate(database: &str, cx: &mut TestAppContext) -> (Setup, Ui) {
     (setup, ui)
 }
 
+const SEPARATE_SHOP: [&str; 6] = [
+    "server, connected",
+    "archive",
+    "master",
+    "shop",
+    "customers, ~12 rows",
+    "sales.leads, ~3 rows",
+];
+
 fn wait_for_sessions(setup: &Setup, ui: &Ui, count: usize, cx: &mut TestAppContext) {
     ui.wait_until("the number of sessions", cx, |_| {
         setup.driver.sessions.load(Ordering::SeqCst) == count
@@ -569,54 +561,24 @@ fn on_azure_each_opened_database_has_a_connection(cx: &mut TestAppContext) {
     assert_eq!(asked(&setup), ["connect master", "databases"]);
 
     ui.click_row("shop", cx);
-    ui.wait_for_rows(
-        &[
-            "server, connected",
-            "archive",
-            "master",
-            "shop",
-            "dbo",
-            "sales",
-        ],
-        cx,
-    );
-    ui.click_row("dbo", cx);
-    let with_tables = [
-        "server, connected",
-        "archive",
-        "master",
-        "shop",
-        "dbo",
-        "customers, ~12 rows",
-        "sales",
-    ];
-    ui.wait_for_rows(&with_tables, cx);
+    ui.wait_for_rows(&SEPARATE_SHOP, cx);
     assert_eq!(
         asked(&setup),
-        [
-            "connect shop",
-            "schemas shop",
-            "tables shop.dbo",
-            "counts shop.dbo"
-        ]
+        ["connect shop", "tables shop", "counts shop"]
     );
     wait_for_sessions(&setup, &ui, 2, cx);
 
     // It is closed when it is not used, and what it listed stays.
     cx.executor().advance_clock(IDLE);
     wait_for_sessions(&setup, &ui, 1, cx);
-    assert_eq!(ui.rows(cx), with_tables);
-    ui.click_row("sales", cx);
-    ui.wait_until("the other schema", cx, |_| {
-        setup
-            .driver
-            .state()
-            .asked
-            .contains(&"counts shop.sales".into())
+    assert_eq!(ui.rows(cx), SEPARATE_SHOP);
+    ui.click("refresh", cx);
+    ui.wait_until("the list again", cx, |_| {
+        setup.driver.state().asked.contains(&"counts shop".into())
     });
     assert_eq!(
         asked(&setup),
-        ["connect shop", "tables shop.sales", "counts shop.sales"]
+        ["connect shop", "tables shop", "counts shop"]
     );
 
     let [saved] = setup.saved().try_into().unwrap();
@@ -641,7 +603,7 @@ fn on_azure_a_refused_database_does_not_stop_the_others(cx: &mut TestAppContext)
     ];
     ui.wait_for_rows(&refused, cx);
     ui.click_row("shop", cx);
-    ui.wait_for_rows(&[refused.as_slice(), &["dbo", "sales"]].concat(), cx);
+    ui.wait_for_rows(&[refused.as_slice(), &SEPARATE_SHOP[4..]].concat(), cx);
 
     setup.driver.state().failing.clear();
     ui.click("retry", cx);
@@ -649,11 +611,11 @@ fn on_azure_a_refused_database_does_not_stop_the_others(cx: &mut TestAppContext)
         &[
             "server, connected",
             "archive",
-            "dbo",
+            "old, ~7 rows",
             "master",
             "shop",
-            "dbo",
-            "sales",
+            "customers, ~12 rows",
+            "sales.leads, ~3 rows",
         ],
         cx,
     );
@@ -686,24 +648,13 @@ fn on_azure_a_lost_connection_to_a_database_is_opened_again(cx: &mut TestAppCont
     ui.click_row("server", cx);
     ui.wait_for_rows(&["server, connected", "archive", "master", "shop"], cx);
     ui.click_row("shop", cx);
-    let open = [
-        "server, connected",
-        "archive",
-        "master",
-        "shop",
-        "dbo",
-        "sales",
-    ];
-    ui.wait_for_rows(&open, cx);
+    ui.wait_for_rows(&SEPARATE_SHOP, cx);
 
     setup.driver.state().cut = true;
-    ui.click_row("dbo", cx);
-    ui.wait_for_rows(&[&open[..5], &["Connection lost", "sales"]].concat(), cx);
+    ui.click("refresh", cx);
+    ui.wait_for_rows(&[&SEPARATE_SHOP[..4], &["Connection lost"]].concat(), cx);
     ui.click("retry", cx);
-    ui.wait_for_rows(
-        &[&open[..5], &["customers, ~12 rows", "sales"]].concat(),
-        cx,
-    );
+    ui.wait_for_rows(&SEPARATE_SHOP, cx);
 }
 
 #[gpui_kit::test]
@@ -719,8 +670,8 @@ fn on_azure_all_databases_are_listed_next_to_the_saved_one(cx: &mut TestAppConte
 
     // It is open already.
     ui.click_row("shop", cx);
-    ui.wait_until("the schemas", cx, |_| {
-        setup.driver.state().asked == ["schemas shop"]
+    ui.wait_until("the tables", cx, |_| {
+        setup.driver.state().asked == ["tables shop", "counts shop"]
     });
 }
 
@@ -735,6 +686,14 @@ fn on_azure_a_user_of_one_database_sees_that_one(cx: &mut TestAppContext) {
         Some("Other databases are not listed")
     );
     ui.click_row("shop", cx);
-    ui.wait_for_rows(&["server, connected", "shop", "dbo", "sales"], cx);
+    ui.wait_for_rows(
+        &[
+            "server, connected",
+            "shop",
+            "customers, ~12 rows",
+            "sales.leads, ~3 rows",
+        ],
+        cx,
+    );
     wait_for_sessions(&setup, &ui, 1, cx);
 }

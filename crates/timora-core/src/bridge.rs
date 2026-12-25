@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Connection, ConnectionOptions, Driver, DriverError, ErrorKind, Interrupted, QueryEvent,
-    QueryOutput, QueryRequest, Reach, Scope, Table, TableRowCount,
+    QueryOutput, QueryRequest, Reach, Table, TableRowCount,
 };
 
 /// Events waiting for the interface, per session. With batches of rows this
@@ -94,16 +94,12 @@ impl Session {
         self.send(Command::Databases)
     }
 
-    pub fn list_schemas(&self, database: impl Into<String>) -> RequestHandle {
-        self.send(Command::Schemas(database.into()))
+    pub fn list_tables(&self, database: impl Into<String>) -> RequestHandle {
+        self.send(Command::Tables(database.into()))
     }
 
-    pub fn list_tables(&self, scope: Scope) -> RequestHandle {
-        self.send(Command::Tables(scope))
-    }
-
-    pub fn estimate_row_counts(&self, scope: Scope) -> RequestHandle {
-        self.send(Command::RowCounts(scope))
+    pub fn estimate_row_counts(&self, database: impl Into<String>) -> RequestHandle {
+        self.send(Command::RowCounts(database.into()))
     }
 
     /// Runs the queries that follow on another database. The new one arrives as
@@ -225,7 +221,6 @@ pub enum EventKind {
 pub enum Answer {
     Connected(Reach),
     Databases(Vec<String>),
-    Schemas(Vec<String>),
     Tables(Vec<Table>),
     RowCounts(Vec<TableRowCount>),
     DatabaseUsed,
@@ -252,9 +247,8 @@ struct Job {
 
 enum Command {
     Databases,
-    Schemas(String),
-    Tables(Scope),
-    RowCounts(Scope),
+    Tables(String),
+    RowCounts(String),
     UseDatabase(String),
     Query(QueryRequest),
 }
@@ -398,16 +392,12 @@ async fn run_command(
             .list_databases(cancel)
             .await
             .map(Answer::Databases),
-        Command::Schemas(database) => connection
-            .list_schemas(&database, cancel)
-            .await
-            .map(Answer::Schemas),
-        Command::Tables(scope) => connection
-            .list_tables(&scope, cancel)
+        Command::Tables(database) => connection
+            .list_tables(&database, cancel)
             .await
             .map(Answer::Tables),
-        Command::RowCounts(scope) => connection
-            .estimate_row_counts(&scope, cancel)
+        Command::RowCounts(database) => connection
+            .estimate_row_counts(&database, cancel)
             .await
             .map(Answer::RowCounts),
         Command::UseDatabase(name) => connection

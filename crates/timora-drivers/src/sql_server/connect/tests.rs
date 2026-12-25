@@ -9,7 +9,7 @@ use std::{
 };
 
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use timora_core::{Driver, Reach, Scope};
+use timora_core::{Driver, Reach};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -288,13 +288,9 @@ async fn on_azure_a_connection_stays_in_its_database() {
         assert_eq!(connection.reach(), Reach::Database { list_from });
         assert_eq!(connection.use_database(database, &cancel).await, Ok(()));
 
-        let other = Scope {
-            database: "archive".into(),
-            schema: None,
-        };
         for result in [
             connection.use_database("archive", &cancel).await,
-            connection.list_tables(&other, &cancel).await.map(|_| ()),
+            connection.list_tables("archive", &cancel).await.map(|_| ()),
         ] {
             assert_eq!(result.unwrap_err().kind, ErrorKind::Unsupported);
         }

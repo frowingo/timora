@@ -34,7 +34,7 @@ impl Driver for FakeDriver {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            schemas: false,
+            default_schema: None,
             estimated_row_counts: false,
             query_language: QueryLanguage::MongoDb,
         }
@@ -74,7 +74,7 @@ impl Connection for FakeConnection {
 
     async fn list_tables(
         &mut self,
-        _: &Scope,
+        _: &str,
         _: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError> {
         Ok(Vec::new())
@@ -407,7 +407,7 @@ async fn unsupported_requests_say_so_and_keep_the_session() {
     let runtime = DriverRuntime::new().unwrap();
     let (session, mut events) = open(&runtime, FakeDriver::default()).await;
 
-    let request = session.list_schemas("main");
+    let request = session.estimate_row_counts("main");
     let (_, result) = finish(&mut events, &request).await;
     assert_eq!(kind(result), ErrorKind::Unsupported);
 

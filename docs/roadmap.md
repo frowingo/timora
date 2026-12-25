@@ -24,7 +24,9 @@ simple queries without the app ever freezing.
 - [x] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
 - [x] Edit a saved connection
-- [x] Explorer: databases, schemas, tables, estimated row counts
+- [x] Explorer: databases, tables, estimated row counts
+- [x] Show the tables of all schemas in one list, and icons for connections,
+  databases and tables
 - [x] Run a query, show results in a virtualised table, show messages
 - [x] Cancel a running query from the interface. If the session ends, reconnect
   and say that it was reset
@@ -39,7 +41,8 @@ simple queries without the app ever freezing.
 - [x] Find out whether a new tab is SQL, JSON or plain text, and beautify JSON
 - [x] Azure SQL Database: a connection for each database, redirects at sign-in and
   paused databases. Tested with a fake server only
-- [ ] Check the step above on a real Azure SQL Database
+- [x] List databases and tables and run queries on a real Azure SQL Database
+- [ ] Check a redirect at sign-in and a paused database there
 - [x] Fill the connection form from a connection string, and accept
   `tcp:host,port` as the server
 - [ ] Decide whether to warn about an open transaction when closing a tab or

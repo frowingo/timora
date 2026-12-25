@@ -8,13 +8,13 @@ use std::{
 use gpui_kit::{Context, Entity, SharedString, Task};
 use timora_core::{
     Answer, Capabilities, DriverError, Event, EventKind, Reach, RequestHandle, RequestId, RowCount,
-    Scope, Session, Table, TableRowCount,
+    Session, Table, TableRowCount,
 };
 
 use crate::connections::{Connections, Problem, SavedConnection};
 
 /// How long the connection to one database stays open without work. Looking
-/// around should not connect again for every click, but an open connection keeps
+/// around should not connect again for every refresh, but an open connection keeps
 /// a database on Azure from pausing, which costs money.
 pub(super) const IDLE: Duration = Duration::from_secs(60);
 
@@ -23,69 +23,26 @@ pub(super) const IDLE: Duration = Duration::from_secs(60);
 pub enum Place {
     Server,
     Database(String),
-    Schema { database: String, schema: String },
 }
 
 impl Place {
-    /// The part of the name its parent does not have.
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Server => "",
-            Self::Database(name) | Self::Schema { schema: name, .. } => name,
-        }
-    }
-
-    pub fn parent(&self) -> Option<Self> {
+    pub fn database(&self) -> Option<&str> {
         match self {
             Self::Server => None,
-            Self::Database(_) => Some(Self::Server),
-            Self::Schema { database, .. } => Some(Self::Database(database.clone())),
-        }
-    }
-
-    fn depth(&self) -> usize {
-        match self {
-            Self::Server => 0,
-            Self::Database(_) => 1,
-            Self::Schema { .. } => 2,
-        }
-    }
-
-    /// Whether this is `other` or somewhere below it.
-    fn is_in(&self, other: &Self) -> bool {
-        self == other || self.parent().is_some_and(|parent| parent.is_in(other))
-    }
-
-    fn database(&self) -> Option<&str> {
-        match self {
-            Self::Server => None,
-            Self::Database(database) | Self::Schema { database, .. } => Some(database),
-        }
-    }
-
-    /// Where its tables are, or `None` for a server.
-    fn scope(&self) -> Option<Scope> {
-        match self {
-            Self::Server => None,
-            Self::Database(database) => Some(Scope {
-                database: database.clone(),
-                schema: None,
-            }),
-            Self::Schema { database, schema } => Some(Scope {
-                database: database.clone(),
-                schema: Some(schema.clone()),
-            }),
+            Self::Database(name) => Some(name),
         }
     }
 }
 
 pub enum Contents {
-    Places(Vec<Place>),
+    Databases(Vec<String>),
     Tables(Vec<CountedTable>),
 }
 
 pub struct CountedTable {
     pub table: Table,
+    /// The name to show.
+    pub label: SharedString,
     /// `None` until the server has answered, or if it has no estimate.
     pub rows: Option<RowCount>,
 }
@@ -306,20 +263,16 @@ impl Catalog {
             }
             return;
         }
-        let mut below: Vec<_> = self
-            .folders
-            .keys()
-            .filter(|folder| folder.is_in(place))
-            .cloned()
-            .collect();
-        // Parents first, so that a child that is gone is dropped before the
-        // server is asked about it.
-        below.sort_by_key(Place::depth);
-        for folder in below {
-            if self.is_visible(&folder) {
-                self.load(&folder, cx);
+        let mut places = vec![place.clone()];
+        if *place == Place::Server {
+            let databases = self.folders.keys().filter(|folder| *folder != place);
+            places.extend(databases.cloned());
+        }
+        for place in places {
+            if self.is_expanded(&Place::Server) && self.is_expanded(&place) {
+                self.load(&place, cx);
             } else {
-                self.forget(&folder);
+                self.forget(&place);
             }
         }
         self.close_idle(cx);
@@ -338,11 +291,6 @@ impl Catalog {
         }
         self.count_next(cx);
         cx.notify();
-    }
-
-    /// Whether every place above is expanded, and this one too.
-    fn is_visible(&self, place: &Place) -> bool {
-        self.is_expanded(place) && place.parent().is_none_or(|parent| self.is_visible(&parent))
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
@@ -612,37 +560,29 @@ impl Catalog {
 
     fn show_list(&mut self, place: &Place, result: Result<Answer, DriverError>) {
         let contents = match result {
-            Ok(Answer::Databases(names)) => Ok(Contents::Places(
-                names.into_iter().map(Place::Database).collect(),
-            )),
-            Ok(Answer::Schemas(names)) => Ok(Contents::Places(
-                names
-                    .into_iter()
-                    .map(|schema| Place::Schema {
-                        database: place.name().to_owned(),
-                        schema,
-                    })
-                    .collect(),
-            )),
-            Ok(Answer::Tables(tables)) => Ok(Contents::Tables(
+            Ok(Answer::Databases(names)) => Ok(Contents::Databases(names)),
+            Ok(Answer::Tables(tables)) => {
+                let label = |table: Table| CountedTable {
+                    label: table.label(self.capabilities.default_schema).into(),
+                    table,
+                    rows: None,
+                };
+                let mut tables: Vec<_> = tables.into_iter().map(label).collect();
                 tables
-                    .into_iter()
-                    .map(|table| CountedTable { table, rows: None })
-                    .collect(),
-            )),
+                    .sort_by_cached_key(|table| (table.label.to_lowercase(), table.label.clone()));
+                Ok(Contents::Tables(tables))
+            }
             Ok(_) => Err(Problem::unexpected_answer()),
             Err(error) => Err(Problem::from(&error)),
         };
-        if let Ok(Contents::Places(children)) = &contents {
-            let gone: Vec<_> = self
-                .folders
-                .keys()
-                .filter(|folder| folder.parent().as_ref() == Some(place))
-                .filter(|folder| !children.contains(folder))
-                .cloned()
-                .collect();
-            for folder in gone {
-                self.forget(&folder);
+        if let Ok(Contents::Databases(names)) = &contents {
+            let databases = self.folders.keys();
+            let gone = databases.filter(|folder| {
+                let name = folder.database();
+                name.is_some_and(|name| !names.iter().any(|listed| listed == name))
+            });
+            for database in gone.cloned().collect::<Vec<_>>() {
+                self.forget(&database);
             }
         }
         let has_tables = matches!(&contents, Ok(Contents::Tables(tables)) if !tables.is_empty());
@@ -716,10 +656,7 @@ impl Catalog {
         };
         Some(Pending::Sent(match place {
             Place::Server => session.list_databases(),
-            Place::Database(database) if self.capabilities.schemas => {
-                session.list_schemas(database)
-            }
-            Place::Database(_) | Place::Schema { .. } => session.list_tables(place.scope()?),
+            Place::Database(database) => session.list_tables(database),
         }))
     }
 
@@ -763,9 +700,9 @@ impl Catalog {
             && self.counting.is_none()
             && let Some(place) = self.uncounted.front().cloned()
         {
-            match (self.session_for(&place), place.scope()) {
-                (Some(session), Some(scope)) => {
-                    let request = session.estimate_row_counts(scope);
+            match (self.session_for(&place), place.database()) {
+                (Some(session), Some(database)) => {
+                    let request = session.estimate_row_counts(database);
                     self.uncounted.pop_front();
                     self.counting = Some((place, request));
                 }
@@ -781,11 +718,11 @@ impl Catalog {
         self.close_idle(cx);
     }
 
-    /// Drops a place and everything below it, with their requests.
+    /// Drops a place with its requests.
     fn forget(&mut self, place: &Place) {
-        self.folders.retain(|folder, _| !folder.is_in(place));
-        self.uncounted.retain(|uncounted| !uncounted.is_in(place));
-        self.counting.take_if(|(counting, _)| counting.is_in(place));
+        self.folders.remove(place);
+        self.uncounted.retain(|uncounted| uncounted != place);
+        self.counting.take_if(|(counting, _)| counting == place);
     }
 }
 

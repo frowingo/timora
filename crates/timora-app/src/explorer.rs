@@ -27,8 +27,11 @@ use gpui_kit::{
     rems,
 };
 
-use crate::connections::{
-    AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form,
+use timora_core::{DatabaseKind, Table};
+
+use crate::{
+    connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form},
+    icons,
 };
 use catalog::{Catalog, Contents, Place, View};
 
@@ -77,13 +80,12 @@ enum RowKind {
     Failed,
 }
 
-/// Identifies a place across changes. Quoting the names keeps a name with a
-/// slash apart from two names.
+/// Identifies a place across changes. Quoting the name keeps it apart from what
+/// the rows below add.
 fn place_id(connection: ConnectionId, place: &Place) -> SharedString {
     match place {
         Place::Server => format!("{connection}"),
         Place::Database(database) => format!("{connection}/{database:?}"),
-        Place::Schema { database, schema } => format!("{connection}/{database:?}/{schema:?}"),
     }
     .into()
 }
@@ -130,6 +132,15 @@ impl Explorer {
 
     fn catalog(&self, connection: ConnectionId) -> Option<&Entity<Catalog>> {
         self.open.get(&connection).map(|open| &open.catalog)
+    }
+
+    /// Which product a connection is for.
+    fn kind(&self, id: ConnectionId, cx: &App) -> DatabaseKind {
+        let connections = self.connections.read(cx);
+        let mut saved = connections.list().unwrap_or_default().iter();
+        saved
+            .find(|saved| saved.id == id)
+            .map_or(connections.kind(), |saved| saved.kind)
     }
 
     fn saved(&self, id: ConnectionId, cx: &App) -> Option<SavedConnection> {
@@ -262,11 +273,8 @@ impl Explorer {
         // If the row goes away, the nearest one above it is selected instead.
         let mut above = Vec::new();
         if let Some(row) = selected.as_ref().and_then(|id| self.rows.get(id)) {
-            let mut place = Some(row.place.clone());
-            while let Some(current) = place {
-                above.push(place_id(row.connection, &current));
-                place = current.parent();
-            }
+            above.push(place_id(row.connection, &row.place));
+            above.push(place_id(row.connection, &Place::Server));
         }
 
         self.rows.clear();
@@ -343,21 +351,18 @@ impl Explorer {
             View::Contents(Contents::Tables(tables)) if tables.is_empty() => {
                 item.child(note(RowKind::Empty, "No tables").disabled(true))
             }
-            View::Contents(Contents::Places(places)) if places.is_empty() => {
-                let text = match place {
-                    Place::Server => "No databases",
-                    _ => "No schemas",
-                };
-                item.child(note(RowKind::Empty, text).disabled(true))
+            View::Contents(Contents::Databases(names)) if names.is_empty() => {
+                item.child(note(RowKind::Empty, "No databases").disabled(true))
             }
-            View::Contents(Contents::Places(places)) => item.children(places.iter().map(|child| {
-                let text = SharedString::from(child.name().to_owned());
-                self.place_item(connection, child.clone(), text, cx)
+            View::Contents(Contents::Databases(names)) => item.children(names.iter().map(|name| {
+                let place = Place::Database(name.clone());
+                self.place_item(connection, place, name.into(), cx)
             })),
             View::Contents(Contents::Tables(tables)) => {
                 item.children(tables.iter().enumerate().map(|(index, counted)| {
-                    let name = SharedString::from(&counted.table.name);
-                    let id = SharedString::from(format!("{id}#{name:?}"));
+                    let name = counted.label.clone();
+                    let Table { schema, name: own } = &counted.table;
+                    let id = SharedString::from(format!("{id}/{schema:?}/{own:?}"));
                     let label = match counted.rows {
                         Some(rows) => format!("{name}, {rows} rows").into(),
                         None => name.clone(),
@@ -514,9 +519,10 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
     let catalog = this.catalog(row.connection).map(|open| open.read(cx));
     let muted = cx.theme().muted_foreground;
     let name = div().flex_1().min_w_0().truncate().child(row.text.clone());
-    let line = h_flex().w_full().gap_1();
-    // Lines up with the names of rows that have an arrow.
-    let indent = div().w_4().flex_shrink_0();
+    let line = h_flex().w_full().gap_1p5();
+    // Every row has room for an arrow and an icon, so that all names below the
+    // same place line up.
+    let slot = || h_flex().size_4().flex_shrink_0().justify_center();
 
     match row.kind {
         RowKind::Place => {
@@ -533,15 +539,19 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
             let incomplete = catalog.is_some_and(|catalog| catalog.warning(&row.place).is_some());
             let connected = catalog.is_some_and(Catalog::is_connected);
             item.child(
-                line.child(Icon::new(arrow).xsmall().text_color(muted))
-                    .when(is_connection, |line| {
-                        line.child(Icon::new(IconName::HardDrive).small().text_color(
-                            match connected {
-                                true => cx.theme().success,
-                                false => muted,
-                            },
-                        ))
-                    })
+                line.child(slot().child(Icon::new(arrow).xsmall().text_color(muted)))
+                    .child(slot().child(match is_connection {
+                        true => {
+                            let kind = this.kind(row.connection, cx);
+                            icons::connection(kind)
+                                .size_4()
+                                .text_color(match connected {
+                                    true => cx.theme().success,
+                                    false => muted,
+                                })
+                        }
+                        false => icons::database().small().text_color(muted),
+                    }))
                     .child(name)
                     .when(busy, |line| line.child(Spinner::new().xsmall()))
                     .when(incomplete, |line| {
@@ -561,7 +571,8 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                 .and_then(|catalog| catalog.table(&row.place, index))
                 .and_then(|counted| counted.rows);
             item.child(
-                line.child(indent)
+                line.child(slot())
+                    .child(slot().child(icons::table().small().text_color(muted)))
                     .child(name)
                     .when_some(rows, |line, rows| {
                         line.child(
@@ -575,18 +586,21 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     }),
             )
         }
-        RowKind::Loading => item.child(line.child(Spinner::new().xsmall()).child(name).child(
-            row_button(
-                "cancel-loading",
-                "Cancel",
-                explorer,
-                row,
-                |this, row, cx| {
-                    this.cancel(row, cx);
-                },
-            ),
-        )),
-        RowKind::Empty => item.child(line.child(indent).child(name)),
+        RowKind::Loading => item.child(
+            line.child(slot())
+                .child(slot().child(Spinner::new().xsmall()))
+                .child(name)
+                .child(row_button(
+                    "cancel-loading",
+                    "Cancel",
+                    explorer,
+                    row,
+                    |this, row, cx| {
+                        this.cancel(row, cx);
+                    },
+                )),
+        ),
+        RowKind::Empty => item.child(line.child(slot()).child(slot()).child(name)),
         RowKind::Failed => {
             let connected = catalog.is_some_and(Catalog::is_connected);
             let again = match connected {
@@ -594,21 +608,24 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                 false => "Connect",
             };
             item.child(
-                line.child(
-                    Icon::new(IconName::CircleX)
-                        .xsmall()
-                        .text_color(cx.theme().danger),
-                )
-                .child(name)
-                .child(row_button(
-                    "retry",
-                    again,
-                    explorer,
-                    row,
-                    |this, row, cx| {
-                        this.refresh(row, cx);
-                    },
-                )),
+                line.child(slot())
+                    .child(
+                        slot().child(
+                            Icon::new(IconName::CircleX)
+                                .small()
+                                .text_color(cx.theme().danger),
+                        ),
+                    )
+                    .child(name)
+                    .child(row_button(
+                        "retry",
+                        again,
+                        explorer,
+                        row,
+                        |this, row, cx| {
+                            this.refresh(row, cx);
+                        },
+                    )),
             )
         }
     }

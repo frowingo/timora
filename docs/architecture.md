@@ -59,7 +59,9 @@ and MongoDB:
 - Results are either a table or a list of documents. Documents are not forced
   into columns inside the driver.
 - A driver states what it supports (`Capabilities`) instead of pretending every
-  database has schemas or SQL.
+  database has schemas or SQL. `default_schema` is the schema whose name the
+  interface leaves out, `dbo` for SQL Server.
+- Tables are listed for a whole database in one request, and so are row counts.
 - What depends on the server and not on the product, such as `Reach`, is known
   only after connecting and belongs to the `Connection`.
 - The driver understands the ways to write a server and a connection string of
@@ -168,6 +170,11 @@ every open session stays where it is until the user reconnects
 session, what has been loaded and what is loading. `Explorer` turns the catalogs
 into rows for the kit's tree, which draws only the visible ones.
 
+- Below a database are the tables of all its schemas in one list, sorted by the
+  name shown: `Customers` in the default schema, `jobs.Job` in another.
+- The icons are in `icons.rs` and `timora-app/icons`. `icons::connection` picks
+  the one of each product, so a new driver adds its own there. An SVG has one
+  colour, which the interface sets: green while connected.
 - A level loads when it is expanded and is kept until it is refreshed.
   Refreshing reloads what is visible below it and forgets the rest.
 - The session runs one request at a time, so row counts wait until no list is
@@ -203,6 +210,7 @@ into rows for the kit's tree, which draws only the visible ones.
 - Results and messages appear as they arrive and stay after an error or a
   cancellation. Only visible cells and messages are drawn, and a cell shows at
   most the first 300 characters.
+- Column names are on the left and numbers on the right.
 - "Cancelling" is shown until the server confirms. While still connecting there
   is nothing to confirm, so the attempt is dropped.
 - When a session ends, the tab connects again once and says that temporary

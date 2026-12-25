@@ -18,7 +18,7 @@ use tiberius::{Client, QueryItem, error::Error};
 use timora_core::{
     Capabilities, Connection, ConnectionOptions, ConnectionString, DatabaseKind, Driver,
     DriverError, ErrorKind, Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row,
-    Scope, ServerMessage, Table, TableRowCount,
+    ServerMessage, Table, TableRowCount,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{compat::Compat, sync::CancellationToken};
@@ -43,7 +43,7 @@ impl Driver for SqlServer {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            schemas: true,
+            default_schema: Some("dbo"),
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
         }
@@ -147,35 +147,24 @@ impl Connection for SqlServerConnection {
         rows.into_iter().map(catalog::name).collect()
     }
 
-    async fn list_schemas(
+    async fn list_tables(
         &mut self,
         database: &str,
         cancel: &CancellationToken,
-    ) -> Result<Vec<String>, DriverError> {
-        let path = self.path(database)?;
-        let sql = catalog::schemas(&path);
-        let rows = self.fetch(&sql, cancel).await?;
-        rows.into_iter().map(catalog::name).collect()
-    }
-
-    async fn list_tables(
-        &mut self,
-        scope: &Scope,
-        cancel: &CancellationToken,
     ) -> Result<Vec<Table>, DriverError> {
-        let path = self.path(&scope.database)?;
-        let sql = catalog::tables(&path, scope);
+        let path = self.path(database)?;
+        let sql = catalog::tables(&path);
         let rows = self.fetch(&sql, cancel).await?;
         rows.into_iter().map(catalog::table).collect()
     }
 
     async fn estimate_row_counts(
         &mut self,
-        scope: &Scope,
+        database: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<TableRowCount>, DriverError> {
-        let path = self.path(&scope.database)?;
-        let sql = catalog::row_counts(&path, scope);
+        let path = self.path(database)?;
+        let sql = catalog::row_counts(&path);
         let rows = self.fetch(&sql, cancel).await?;
         rows.into_iter().map(catalog::row_count).collect()
     }
