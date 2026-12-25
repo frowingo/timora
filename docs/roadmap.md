@@ -65,13 +65,16 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] Files of any type can be dropped on the window; pictures are shown
 - [x] History: the queries that ran, with a search. See
   `docs/decisions/0016-query-history.md`
+- [x] The explorer shows what a database and a table contain, in folders
+- [x] Menu on each table: its first rows, its design, and editing its data. See
+  `docs/decisions/0017-editing-rows.md`
 - [x] Files: folders that stay open across restarts, with every file in them
 - [x] A click on JSON in a result opens it in a tab
 
 ## Phase 2: MongoDB and PostgreSQL
 
 - [x] MongoDB driver: connect, list, estimate counts, `find`, `aggregate`, counts and
-  `distinct`, cancel. It only reads. See `docs/decisions/0013-mongodb.md` and
+  `distinct`, cancel. Queries only read. See `docs/decisions/0013-mongodb.md` and
   `docs/decisions/0014-mongodb-queries.md`
 - [x] Choose the kind of database in the connection form, and read `mongodb://` and
   `mongodb+srv://` addresses
@@ -96,5 +99,5 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 ## Later
 
-Editing rows and documents, autocomplete, Redis, Entra ID sign-in,
+Deleting rows and documents, autocomplete, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

@@ -820,9 +820,37 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     let _ = explorer.update(cx, |explorer, cx| explorer.open_collection(row, cx));
                 }
             })
-            .child(
-                line.id("object")
-                    .when(!row.detail.is_empty(), |line| {
+            .child({
+                // How many rows a table has must stay readable. Of anything else the
+                // name matters more.
+                let is_table = menu.is_some();
+                let has_detail = !row.detail.is_empty();
+                let name = match is_table || !has_detail {
+                    true => name,
+                    false => div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.75))
+                        .truncate()
+                        .child(row.text.clone()),
+                };
+                let detail = || {
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .map(|detail| match is_table {
+                            true => detail.max_w(relative(0.6)),
+                            false => detail.flex_1().min_w_0().text_right(),
+                        })
+                        .child(row.detail.clone())
+                };
+                // Without the menu, which the tooltip would cover.
+                let about = h_flex()
+                    .id("object")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .when(has_detail, |line| {
                         line.tooltip(move |window, cx| {
                             Tooltip::new(whole.clone()).build(window, cx)
                         })
@@ -830,18 +858,9 @@ fn render_row(explorer: &Entity<Explorer>, entry: &TreeEntry, cx: &App) -> ListI
                     .child(slot().when(entry.is_folder(), |slot| slot.child(arrow)))
                     .child(slot().child(icon.small().text_color(muted)))
                     .child(name)
-                    .when(!row.detail.is_empty(), |line| {
-                        line.child(
-                            div()
-                                .max_w(relative(0.6))
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(row.detail.clone()),
-                        )
-                    })
-                    .children(menu),
-            )
+                    .when(has_detail, |line| line.child(detail()));
+                line.child(about).children(menu)
+            })
         }
         RowKind::Loading => item.child(
             line.child(slot())

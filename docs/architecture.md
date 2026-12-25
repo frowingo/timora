@@ -109,7 +109,7 @@ also inside a procedure or a trigger. `SET NOCOUNT ON` turns that off.
 ### Queries for MongoDB
 
 `mongo/shell.rs` reads shell syntax such as `db.users.find({})`, and `mongo.rs` runs it.
-Nothing that writes is sent. See
+No query that writes is sent; "Edit Data" writes in another way. See
 [decision 14](decisions/0014-mongodb-queries.md). A query needs a database, which
 the user chooses above it; `db.getSiblingDB("other")` names another one.
 
@@ -224,14 +224,20 @@ activity bar, the sidebar and the status bar; the rest belongs to `QueryPane`.
 session, what has been loaded and what is loading. `Explorer` turns the catalogs
 into rows for the kit's tree, which draws only the visible ones.
 
-- Below a database are the tables of all its schemas in one list, sorted by the
+- `Driver::folders` says which folders are below a database, a folder and an object, such as
+  Tables, Programmability and Indexes. The app knows only what a `Folder` is called, so
+  a driver for another product shows its own.
+- `Place` is where a row stands: a server, a database, a folder, or an object in one.
+  Tables and collections come with `list_tables` and get counts. Everything else comes with
+  `Connection::list_objects`.
+- In the folder Tables are the tables of all schemas in one list, sorted by the
   name shown: `Customers` in the default schema, `jobs.Job` in another.
 - The icons are in `icons.rs` and `timora-app/icons`. `icons::connection` picks
   the one of each product, so a new driver adds its own there. An SVG has one
   colour, which the interface sets. A connected server has a dark icon with a green
   dot, one that failed a red dot, and any other a grey icon.
-- "Open" in the menu of a collection, or a double click, opens a tab with a `find` on
-  it and runs it.
+- The menu of a table offers "Select Top 100" ("Show Documents" for MongoDB), "Design" and
+  "Edit Data". A double click on a collection also shows its documents.
 - A level loads when it is expanded and is kept until it is refreshed.
   Refreshing reloads what is visible below it and forgets the rest.
 - The session runs one request at a time, so row counts wait until no list is
@@ -297,6 +303,23 @@ run in the status bar of the window.
   [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.
+
+### Design and editing
+
+`TableTab` in `query/table_tab.rs` is a tab for one table, next to `QueryTab`. `TabView` in
+`query.rs` is one or the other. See [decision 17](decisions/0017-editing-rows.md).
+
+- It has its own session, which opens with the first request, and again when needed after it
+  was lost.
+- "Design" (`table_tab/design.rs`) shows the answer of `describe_table` and changes nothing.
+- "Edit Data" (`table_tab/rows.rs`) shows at most 200, 400 or 1,000 rows, with one
+  comparison to choose them. `EditTable` keeps what was typed next to what was read, and
+  gives only the difference to `save_rows`.
+- The driver turns the text that was typed into a value of the column, and says which
+  columns can be changed. The app knows no types.
+- After saving, the rows are read again. After an error, what was not saved stays.
+- While there are changes, the rows cannot be chosen again or reloaded. Closing the tab or
+  quitting asks, because these changes are not kept on disk, and neither is the tab.
 
 ### Tabs and files
 

@@ -528,6 +528,8 @@ impl TableDelegate for EditTable {
             return div()
                 .key_context(CELL_CONTEXT)
                 .size_full()
+                .flex()
+                .items_center()
                 .bg(cx.theme().background)
                 .on_action(cx.listener(|table, _: &NextCell, window, cx| {
                     go(table, true, window, cx);
@@ -550,8 +552,7 @@ impl TableDelegate for EditTable {
                         .id("cell-input")
                         .aria_label(label.unwrap_or_default())
                         .appearance(false)
-                        .xsmall()
-                        .h_full(),
+                        .small(),
                 )
                 .into_any_element();
         }

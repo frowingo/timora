@@ -79,6 +79,8 @@ pub struct TableTab {
     applied: Option<Filter>,
     /// Told when the changes are saved, or that they are not.
     waiting: Vec<oneshot::Sender<bool>>,
+    /// New rows were saved, which may not be among those that are read next.
+    added: bool,
     _typing: Subscription,
     /// The bar shows whether there are changes.
     _editing: Option<Subscription>,
@@ -149,6 +151,7 @@ impl TableTab {
             focus: cx.focus_handle(),
             applied: None,
             waiting: Vec::new(),
+            added: false,
             _typing: typing,
             _editing: None,
         };
@@ -442,6 +445,12 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) {
         self.note = rows.read_only.clone().map(SharedString::from);
+        let is_part = rows.rows.len() >= self.limit || self.applied.is_some();
+        if std::mem::take(&mut self.added) && is_part {
+            let note =
+                "Saved. What was added may not be among these, because they are only a part.";
+            self.note = Some(note.into());
+        }
         let mut rows = EditTable::new(rows);
         let gone = rows.put_back(unsaved);
         if gone > 0 {
@@ -481,6 +490,8 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) {
         let Some(error) = error else {
+            let is_new = |change: &RowChange| matches!(change, RowChange::Insert { .. });
+            self.added = changes.iter().any(is_new);
             // The server can have filled in more than was typed.
             self.tell(true);
             self.start(Job::Load(Vec::new()), window, cx);
