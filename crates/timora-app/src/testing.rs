@@ -85,6 +85,11 @@ impl Setup {
         self.folder.path().join("tabs")
     }
 
+    /// Where the history and the list of folders are kept.
+    pub fn data(&self) -> PathBuf {
+        self.folder.path().join("data")
+    }
+
     pub fn file(&self) -> PathBuf {
         self.folder.path().join("connections.json")
     }
@@ -96,7 +101,12 @@ impl Setup {
 
     pub fn open(&self, cx: &mut TestAppContext) -> Ui {
         let connections = self.connections(cx);
-        Ui::open_with(connections, TabFolder::open(Some(self.tabs())), cx)
+        Ui::open_with(
+            connections,
+            TabFolder::open(Some(self.tabs())),
+            Some(self.data()),
+            cx,
+        )
     }
 }
 
@@ -502,18 +512,19 @@ pub struct Ui {
 impl Ui {
     /// Without a place to keep tabs.
     pub fn open(connections: Entity<Connections>, cx: &mut TestAppContext) -> Self {
-        Self::open_with(connections, TabFolder::open(None), cx)
+        Self::open_with(connections, TabFolder::open(None), None, cx)
     }
 
     fn open_with(
         connections: Entity<Connections>,
         tabs: (TabFolder, Restored),
+        data: Option<PathBuf>,
         cx: &mut TestAppContext,
     ) -> Self {
         cx.update(gpui_kit::init);
         cx.update(commands::init);
         let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(connections, tabs, window, cx));
+            let workspace = cx.new(|cx| Workspace::new(connections, tabs, data, window, cx));
             Root::new(workspace, window, cx)
         });
         let ui = Self {

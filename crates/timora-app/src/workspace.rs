@@ -17,15 +17,17 @@ use gpui_kit::{
     px, rems,
 };
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use crate::{
     connections::{AddConnection, Connections, SavedConnection, open_form},
     explorer::{Browse, Explorer},
+    files::{FilesPanel, OpenFolder, OpenPath},
+    history::{HistoryPanel, Reopen},
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, QueryPane, Restored,
-        RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
+        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, PaneEvent,
+        QueryPane, Restored, RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
     },
     search,
     settings::SettingsPanel,
@@ -34,7 +36,15 @@ use crate::{
 
 actions!(
     workspace,
-    [Search, OpenSettings, ToggleSidebar, ToggleResults]
+    [
+        Search,
+        OpenSettings,
+        ShowConnections,
+        ShowFiles,
+        ShowHistory,
+        ToggleSidebar,
+        ToggleResults
+    ]
 );
 
 pub const KEY_CONTEXT: &str = "Workspace";
@@ -45,6 +55,8 @@ const PATIENCE: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Connections,
+    Files,
+    History,
     Settings,
 }
 
@@ -55,6 +67,8 @@ pub struct Workspace {
     connections: Entity<Connections>,
     explorer: Entity<Explorer>,
     queries: Entity<QueryPane>,
+    files: Entity<FilesPanel>,
+    history: Entity<HistoryPanel>,
     settings: Entity<SettingsPanel>,
     view: View,
     shows_sidebar: bool,
@@ -63,19 +77,24 @@ pub struct Workspace {
     searching: Option<(Entity<search::Search>, Subscription)>,
     /// Writes the tabs a last time before the window closes.
     closing: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 9],
 }
 
 impl Workspace {
+    /// `data` is the folder that keeps the history and the list of folders.
     pub fn new(
         connections: Entity<Connections>,
         tabs: (TabFolder, Restored),
+        data: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         theme::follow_system(window, cx);
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
         let queries = cx.new(|cx| QueryPane::new(connections.clone(), tabs, window, cx));
+        let kept = |name: &str| data.as_ref().map(|data| data.join(name));
+        let files = cx.new(|cx| FilesPanel::new(kept("folders.json"), window, cx));
+        let history = cx.new(|cx| HistoryPanel::new(kept("history.json"), window, cx));
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -104,7 +123,34 @@ impl Workspace {
                     this.queries
                         .update(cx, |queries, cx| queries.browse(event, window, cx));
                 }),
+                cx.subscribe_in(&queries, window, |this, _, event, window, cx| match event {
+                    PaneEvent::Ran(query) => this
+                        .history
+                        .update(cx, |history, cx| history.add(query.clone(), cx)),
+                    PaneEvent::Folders(folders) => {
+                        this.show(View::Files, window, cx);
+                        this.files
+                            .update(cx, |files, cx| files.add(folders.clone(), cx));
+                    }
+                }),
+                cx.subscribe_in(&files, window, |this, _, OpenPath(path), window, cx| {
+                    this.queries.update(cx, |queries, cx| {
+                        queries.open_paths(vec![path.clone()], window, cx);
+                    });
+                }),
+                cx.subscribe_in(&history, window, |this, _, Reopen(query), window, cx| {
+                    this.queries
+                        .update(cx, |queries, cx| queries.reopen(query, window, cx));
+                }),
+                // The user may come back from a program that changed files.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() && this.shows_sidebar && this.view == View::Files {
+                        this.files.update(cx, |files, cx| files.refresh(cx));
+                    }
+                }),
             ],
+            files,
+            history,
             explorer,
             queries,
         }
@@ -187,6 +233,11 @@ impl Workspace {
         // What had the focus may be gone.
         match view {
             View::Connections => self.queries.update(cx, |pane, cx| pane.focus(window, cx)),
+            View::Files => {
+                self.files.focus_handle(cx).focus(window, cx);
+                self.files.update(cx, |files, cx| files.refresh(cx));
+            }
+            View::History => self.history.focus_handle(cx).focus(window, cx),
             View::Settings => {
                 self.settings.focus_handle(cx).focus(window, cx);
                 self.settings
@@ -234,12 +285,28 @@ impl Workspace {
             .justify_between()
             .py(px(7.))
             .bg(colors.activity_bar)
-            .child(button(
-                "show-connections",
-                View::Connections,
-                icons::server(),
-                "Connections",
-            ))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(button(
+                        "show-connections",
+                        View::Connections,
+                        icons::server(),
+                        "Connections",
+                    ))
+                    .child(button(
+                        "show-files",
+                        View::Files,
+                        Icon::new(IconName::Folder),
+                        "Files",
+                    ))
+                    .child(button(
+                        "show-history",
+                        View::History,
+                        icons::history(),
+                        "History",
+                    )),
+            )
             .child(button(
                 "show-settings",
                 View::Settings,
@@ -486,6 +553,19 @@ impl Render for Workspace {
                 this.queries
                     .update(cx, |pane, cx| pane.open_dropped(files, window, cx));
             }))
+            .on_action(cx.listener(|this, _: &ShowConnections, window, cx| {
+                this.show(View::Connections, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
+                this.show(View::Files, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
+                this.show(View::History, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                this.show(View::Files, window, cx);
+                this.files.update(cx, |files, cx| files.choose(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.show(View::Settings, window, cx);
             }))
@@ -526,6 +606,10 @@ impl Render for Workspace {
                                         .child(match self.view {
                                             View::Connections => {
                                                 self.explorer.clone().into_any_element()
+                                            }
+                                            View::Files => self.files.clone().into_any_element(),
+                                            View::History => {
+                                                self.history.clone().into_any_element()
                                             }
                                             View::Settings => {
                                                 self.settings.clone().into_any_element()

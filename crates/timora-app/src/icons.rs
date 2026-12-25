@@ -20,6 +20,10 @@ pub fn server() -> Icon {
     icon(include_bytes!("../icons/server.svg"))
 }
 
+pub fn history() -> Icon {
+    icon(include_bytes!("../icons/history.svg"))
+}
+
 pub fn run() -> Icon {
     icon(include_bytes!("../icons/run.svg"))
 }

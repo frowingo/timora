@@ -49,6 +49,9 @@ pub(super) struct Document {
     file: Option<OpenFile>,
     /// Takes the place of the editor for a file that cannot be edited.
     pub(super) view: Option<Entity<FileView>>,
+    /// The text without a file, as it was when it came from somewhere where it still
+    /// is, such as a cell of a result.
+    copy_of: Option<Rope>,
     /// Goes up when the text changes.
     revision: u64,
     /// The text differs from the file.
@@ -113,6 +116,7 @@ impl Document {
             decided: Decided::default(),
             file: None,
             view: None,
+            copy_of: None,
             revision: 0,
             changed: false,
             saving: false,
@@ -142,6 +146,11 @@ impl Document {
             // It may still be finding out the kind.
             self.work = None;
         }
+    }
+
+    /// Closing the tab does not lose this text.
+    pub fn is_copy_of(&mut self, text: Rope) {
+        self.copy_of = Some(text);
     }
 
     fn compare(&mut self, text: &Rope) {
@@ -282,6 +291,22 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Shows the JSON of a cell, already formatted or with what is wrong with it.
+    pub fn show_json(
+        &mut self,
+        text: String,
+        invalid: Option<json::Invalid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_text(text, window, cx);
+        self.document
+            .is_copy_of(self.editor.read(cx).text().clone());
+        self.choose_kind(Some(Kind::Json), cx);
+        self.notice = invalid.as_ref().map(not_json);
+        cx.notify();
+    }
+
     pub(super) fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.set_wraps(can_wrap(&Rope::from(text.as_str())), window, cx);
         // It reports no change, because nobody typed.
@@ -390,7 +415,10 @@ impl QueryTab {
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
         match self.document.file {
             Some(_) => self.document.changed,
-            None => self.has_text(cx),
+            None => {
+                let text = self.editor.read(cx).text();
+                self.document.copy_of.as_ref() != Some(text) && self.has_text(cx)
+            }
         }
     }
 

@@ -63,7 +63,10 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] Settings: the theme, and light, dark or the same as the system
 - [x] The font of the interface, from those the system has
 - [x] Files of any type can be dropped on the window; pictures are shown
-- [ ] Files and History in the activity bar
+- [x] History: the queries that ran, with a search. See
+  `docs/decisions/0016-query-history.md`
+- [x] Files: folders that stay open across restarts, with every file in them
+- [x] A click on JSON in a result opens it in a tab
 
 ## Phase 2: MongoDB and PostgreSQL
 
@@ -93,5 +96,5 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 ## Later
 
-Editing rows and documents, autocomplete, query history, Redis, Entra ID sign-in,
+Editing rows and documents, autocomplete, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

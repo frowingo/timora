@@ -20,10 +20,11 @@ mod text_file;
 use std::{collections::HashSet, fs, path::PathBuf};
 
 use gpui_kit::{
-    App, AppContext as _, AsyncWindowContext, Context, DispatchPhase, Entity, ExternalPaths,
-    FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, actions,
+    App, AppContext as _, AsyncWindowContext, Context, DispatchPhase, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement,
+    MouseMoveEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, actions,
     assets::IconName,
     canvas,
     component::{
@@ -43,13 +44,14 @@ use gpui_kit::{
 use crate::{
     connections::{Connections, SavedConnection},
     explorer::Browse,
+    history::PastQuery,
 };
 
 use document::{Opened, ReadFile};
 use export::Unfinished;
 use kept::{Keeper, Tabs};
 use status::RunStatus;
-use tab::{Origin, QueryTab, Target};
+use tab::{Origin, QueryTab, TabEvent, Target};
 
 pub use kept::{Restored, TabFolder};
 
@@ -66,7 +68,8 @@ actions!(
         BeautifyJson,
         CopyResult,
         CopyWithNames,
-        CopyAsJson
+        CopyAsJson,
+        OpenCellJson
     ]
 );
 
@@ -119,6 +122,8 @@ pub struct QueryPane {
     opening: Option<Task<()>>,
     /// Reads the files that were dropped on the window.
     dropped: Option<Task<()>>,
+    /// Formats the JSON of a cell.
+    formatting: Option<Task<()>>,
     _keeper: Subscription,
     status: Entity<RunStatus>,
     start_focus: FocusHandle,
@@ -133,10 +138,28 @@ pub struct Place {
     pub connected: bool,
 }
 
+/// What the other parts of the window need to know.
+pub enum PaneEvent {
+    /// A query starts.
+    Ran(PastQuery),
+    /// The user dropped folders, which have no tab.
+    Folders(Vec<PathBuf>),
+}
+
+impl EventEmitter<PaneEvent> for QueryPane {}
+
 struct OpenTab {
     view: Entity<QueryTab>,
     /// The tab bar shows which queries run.
-    _changes: Subscription,
+    _changes: [Subscription; 2],
+}
+
+/// What is at a path that the user chose.
+enum Found {
+    /// The tab with this number shows it already.
+    Shown(usize),
+    Folder,
+    File(Opened),
 }
 
 impl QueryPane {
@@ -158,6 +181,7 @@ impl QueryPane {
             notice: restored.notice.map(SharedString::from),
             opening: None,
             dropped: None,
+            formatting: None,
             status: cx.new(|_| RunStatus::default()),
             start_focus: cx.focus_handle(),
             last_origin: Origin::default(),
@@ -167,7 +191,7 @@ impl QueryPane {
             let number = pane.next_number();
             let connections = pane.connections.clone();
             let view = cx.new(|cx| QueryTab::restore(tab, number, connections, window, cx));
-            pane.add(view, cx);
+            pane.add(view, window, cx);
         }
         pane.activate(active, window, cx);
         pane
@@ -178,14 +202,20 @@ impl QueryPane {
         self.opened
     }
 
-    fn add(&mut self, view: Entity<QueryTab>, cx: &mut Context<Self>) {
+    fn add(&mut self, view: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(OpenTab {
-            _changes: cx.observe(&view, |this, _, cx| {
-                this.name_tabs(cx);
-                this.keep(cx);
-                this.follow_run(cx);
-                cx.notify();
-            }),
+            _changes: [
+                cx.observe(&view, |this, _, cx| {
+                    this.name_tabs(cx);
+                    this.keep(cx);
+                    this.follow_run(cx);
+                    cx.notify();
+                }),
+                cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                    TabEvent::Ran(query) => cx.emit(PaneEvent::Ran(query.clone())),
+                    TabEvent::ShowJson(json) => this.show_json(json.clone(), window, cx),
+                }),
+            ],
             view,
         });
         self.name_tabs(cx);
@@ -263,18 +293,68 @@ impl QueryPane {
             None => self.last_origin.clone(),
         };
         let view = cx.new(|cx| QueryTab::new(number, from, connections, window, cx));
-        self.add(view, cx);
+        self.add(view, window, cx);
         self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    /// Opens a tab, unless the active one is still empty.
+    fn open_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_untouched = |tab: &Entity<QueryTab>| tab.read(cx).is_untouched(cx);
+        if !self.active().is_some_and(is_untouched) {
+            self.open(window, cx);
+        }
+    }
+
+    /// Goes to the tab without a file that has exactly this text, if there is one.
+    fn go_to(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let same = |tab: &OpenTab| {
+            let tab = tab.view.read(cx);
+            let shown = tab.editor.read(cx).text();
+            !tab.has_file() && shown.len() == text.len() && *shown == text
+        };
+        let index = self.tabs.iter().position(same);
+        if let Some(index) = index {
+            self.activate(index, window, cx);
+        }
+        index.is_some()
+    }
+
+    /// Opens a query that ran before, without running it.
+    pub fn reopen(&mut self, query: &PastQuery, window: &mut Window, cx: &mut Context<Self>) {
+        let same = |tab: &OpenTab| tab.view.read(cx).shows(query, cx);
+        if let Some(index) = self.tabs.iter().position(same) {
+            self.activate(index, window, cx);
+            return;
+        }
+        self.open_empty(window, cx);
+        self.update_active(cx, |tab, cx| tab.show_query(query.clone(), window, cx));
+        self.focus(window, cx);
+    }
+
+    /// Opens the JSON of a cell in a tab.
+    fn show_json(&mut self, json: String, window: &mut Window, cx: &mut Context<Self>) {
+        let format = cx.background_spawn(async move {
+            match json::beautify(&json, "") {
+                Ok(formatted) => (formatted, None),
+                Err(invalid) => (json, Some(invalid)),
+            }
+        });
+        self.formatting = Some(cx.spawn_in(window, async move |this, cx| {
+            let (text, invalid) = format.await;
+            // Fails only when the window is closing.
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.go_to(&text, window, cx) {
+                    return;
+                }
+                this.open(window, cx);
+                this.update_active(cx, |tab, cx| tab.show_json(text, invalid, window, cx));
+            });
+        }));
     }
 
     /// Opens a tab that shows what is in a table.
     pub fn browse(&mut self, browse: &Browse, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
-            .active()
-            .is_some_and(|tab| tab.read(cx).is_untouched(cx))
-        {
-            self.open(window, cx);
-        }
+        self.open_empty(window, cx);
         let Some(tab) = self.active().cloned() else {
             return;
         };
@@ -328,7 +408,11 @@ impl QueryPane {
         if window.has_active_dialog(cx) {
             return;
         }
-        let paths = files.paths().to_vec();
+        self.open_paths(files.paths().to_vec(), window, cx);
+    }
+
+    /// Opens files, each in a tab.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.dropped.take();
         self.dropped = Some(cx.spawn_in(window, async move |this, cx| {
             // More can come while the first are being read.
@@ -340,9 +424,9 @@ impl QueryPane {
     }
 
     async fn show_paths(this: &WeakEntity<Self>, paths: Vec<PathBuf>, cx: &mut AsyncWindowContext) {
-        let mut failed = Vec::new();
+        let (mut failed, mut folders) = (Vec::new(), Vec::new());
         for path in paths {
-            let Ok(open) = this.read_with(cx, |this, cx| this.open_paths(cx)) else {
+            let Ok(open) = this.read_with(cx, |this, cx| this.shown_paths(cx)) else {
                 return;
             };
             let read = cx.background_spawn({
@@ -353,15 +437,17 @@ impl QueryPane {
                         Err(_) => false,
                     };
                     match open.into_iter().find(|(_, other)| same(other)) {
-                        Some((number, _)) => Ok(Err(number)),
-                        None => ReadFile::read(path).map(Ok),
+                        Some((number, _)) => Ok(Found::Shown(number)),
+                        None if path.is_dir() => Ok(Found::Folder),
+                        None => ReadFile::read(path).map(Found::File),
                     }
                 }
             });
             let read = read.await;
             let shown = this.update_in(cx, |this, window, cx| match read {
-                Ok(Ok(file)) => this.show_file(file, window, cx),
-                Ok(Err(number)) => {
+                Ok(Found::Folder) => folders.push(path),
+                Ok(Found::File(file)) => this.show_file(file, window, cx),
+                Ok(Found::Shown(number)) => {
                     if let Some(index) = this.position(number, cx) {
                         this.activate(index, window, cx);
                     }
@@ -374,6 +460,9 @@ impl QueryPane {
             if shown.is_err() {
                 return;
             }
+        }
+        if !folders.is_empty() {
+            let _ = this.update(cx, |_, cx| cx.emit(PaneEvent::Folders(folders)));
         }
         let (title, text) = match failed.as_slice() {
             [] => return,
@@ -390,7 +479,7 @@ impl QueryPane {
         let _ = this.update_in(cx, |_, window, cx| say(window, cx, title, text));
     }
 
-    fn open_paths(&self, cx: &App) -> Vec<(usize, PathBuf)> {
+    fn shown_paths(&self, cx: &App) -> Vec<(usize, PathBuf)> {
         let tabs = self.tabs.iter().map(|tab| tab.view.read(cx));
         tabs.filter_map(|tab| Some((tab.number(), tab.document.path()?.to_owned())))
             .collect()
@@ -470,6 +559,9 @@ impl QueryPane {
     ) {
         if let Some(tab) = self.active() {
             tab.update(cx, action);
+            // The observer of a tab that was opened just now misses its first changes.
+            self.name_tabs(cx);
+            self.keep(cx);
         }
     }
 

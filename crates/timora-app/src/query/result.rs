@@ -8,8 +8,9 @@ use std::{
 };
 
 use gpui_kit::{
-    App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    App, ClickEvent, Context, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, h_flex,
         menu::PopupMenu,
@@ -25,6 +26,9 @@ use super::output::copy_menu;
 
 /// The most characters of a value a cell shows. A value can be megabytes long.
 const CELL_LIMIT: usize = 300;
+
+/// The start of the name that SQL Server gives the column of `FOR JSON`.
+const FOR_JSON: &str = "JSON_F52E2B61-18A1-11d1-B105-00805F49916B";
 
 /// The rows that decide how wide a column starts.
 const MEASURED_ROWS: usize = 50;
@@ -67,6 +71,10 @@ pub struct ResultTable {
     /// The columns whose cells are on the right, so that digits line up. The
     /// names of all columns are on the left.
     numeric: Vec<bool>,
+    /// The columns whose type is JSON.
+    json: Vec<bool>,
+    /// The server cuts the only value of `FOR JSON` into rows.
+    is_cut_json: bool,
     /// Only for documents. Each is a row with one value, and its fields are the
     /// columns.
     fields: Option<Fields>,
@@ -89,6 +97,12 @@ enum Cell<'a> {
 
 impl ResultTable {
     pub fn new(columns: Vec<timora_core::Column>) -> Self {
+        let json = columns
+            .iter()
+            .map(|column| column.type_name.eq_ignore_ascii_case("json"));
+        let json = json.collect();
+        let is_cut_json =
+            matches!(columns.as_slice(), [column] if column.name.starts_with(FOR_JSON));
         let names = column_names(columns);
         let columns = names.iter().enumerate().map(|(index, name)| {
             let name = one_line(name);
@@ -99,6 +113,8 @@ impl ResultTable {
             columns: columns.collect(),
             numeric: vec![false; names.len()],
             names,
+            json,
+            is_cut_json,
             rows: Vec::new(),
             fields: None,
         }
@@ -186,6 +202,25 @@ impl ResultTable {
         }
     }
 
+    /// Whether a cell holds JSON that is worth a tab of its own.
+    pub fn is_json(&self, row: usize, column: usize) -> bool {
+        match self.cell(row, column) {
+            Some(Cell::Value(Value::Document(_) | Value::Array(_))) => true,
+            Some(Cell::Value(Value::Text(text))) => {
+                self.is_cut_json || self.json.get(column) == Some(&true) || looks_like_json(text)
+            }
+            _ => false,
+        }
+    }
+
+    /// The rows with all of the JSON that a cell shows.
+    pub fn json_part(&self, row: usize, column: usize) -> Part {
+        match self.is_cut_json {
+            true => self.part(None, Some(column)),
+            false => self.part(Some(&[row]), Some(column)),
+        }
+    }
+
     /// Decides about some columns by the rows from `first` on.
     fn fit_columns(&mut self, columns: Range<usize>, first: usize) {
         for index in columns {
@@ -224,6 +259,19 @@ impl ResultTable {
             Cell::Value(value) => Some(cell(value)),
         }
     }
+}
+
+/// Whether a text is a JSON object or list, from its first and last characters. It
+/// is asked for each cell that is drawn, so it cannot read all of it. Names such as
+/// `[Order Details]` are not JSON.
+fn looks_like_json(text: &str) -> bool {
+    let text = text.trim();
+    let (rest, end, may_follow) = match (text.strip_prefix('{'), text.strip_prefix('[')) {
+        (Some(rest), _) => (rest, '}', "\"}"),
+        (None, Some(rest)) => (rest, ']', "{[\"]-0123456789"),
+        (None, None) => return false,
+    };
+    text.ends_with(end) && rest.trim_start().starts_with(|c| may_follow.contains(c))
 }
 
 fn field<'a>(row: &'a Row, name: &str) -> Option<&'a Value> {
@@ -311,6 +359,20 @@ impl Part {
             return values.next().unwrap_or_default();
         }
         json_list(values)
+    }
+
+    /// The JSON that is in one cell, or in the rows of `FOR JSON`, as it is.
+    pub fn json_of_cell(&self) -> String {
+        match self.items {
+            Items::Documents => self.to_json(),
+            Items::Rows => {
+                let values = self.rows().flatten().map(|value| match value {
+                    Value::Array(_) | Value::Document(_) => value.to_pretty_json(),
+                    value => full(value),
+                });
+                values.collect()
+            }
+        }
     }
 
     /// The cells as text that a spreadsheet splits into cells again. A single
@@ -424,6 +486,11 @@ fn select_row(
     table.set_selected_rows(rows, cx);
 }
 
+/// The user wants to read the JSON of a cell. These are its row and its column.
+pub struct OpenJson(pub usize, pub usize);
+
+impl EventEmitter<OpenJson> for TableState<ResultTable> {}
+
 impl TableDelegate for ResultTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len() + 1
@@ -472,6 +539,24 @@ impl TableDelegate for ResultTable {
         };
         let is_null = matches!(self.cell(row, column), Some(Cell::Value(Value::Null)));
         let numeric = self.numeric.get(column) == Some(&true);
+        if self.is_json(row, column) {
+            // Only as wide as its text, so that a click next to it selects the cell.
+            return h_flex()
+                .w_full()
+                .child(
+                    div()
+                        .id(("open-json", column))
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .text_color(cx.theme().link)
+                        .hover(|style| style.underline())
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenJson(row, column))))
+                        .children(self.cell_start(row, column)),
+                )
+                .into_any_element();
+        }
         div()
             .w_full()
             .truncate()
@@ -702,5 +787,62 @@ mod tests {
         }
         let long = cell(&Value::Bytes(vec![0; 1_000_000]));
         assert_eq!(long.chars().count(), CELL_LIMIT + 1);
+    }
+
+    #[test]
+    fn knows_which_text_is_json() {
+        for json in [
+            "{}",
+            " {\"a\": 1}\n",
+            "[]",
+            "[ 1, 2]",
+            "[{}]",
+            "[\"a\"]",
+            "[-1]",
+        ] {
+            assert!(looks_like_json(json), "{json}");
+        }
+        for text in [
+            "",
+            "{",
+            "[",
+            "{a}",
+            "[Order Details]",
+            "[1",
+            "{\"a\"",
+            "1",
+            "\"a\"",
+        ] {
+            assert!(!looks_like_json(text), "{text}");
+        }
+    }
+
+    /// SQL Server cuts it after about 2,000 characters, also within a name.
+    #[test]
+    fn json_of_a_whole_result_is_put_together() {
+        let mut table = ResultTable::new(vec![timora_core::Column {
+            name: FOR_JSON.into(),
+            type_name: "nvarchar".into(),
+        }]);
+        let parts = ["[{\"na", "me\": 1}]"];
+        table.add(parts.map(|part| vec![Value::Text(part.into())]).into());
+        assert!(table.is_json(0, 0) && table.is_json(1, 0));
+        assert_eq!(table.json_part(1, 0).json_of_cell(), "[{\"name\": 1}]");
+    }
+
+    #[test]
+    fn a_field_with_a_document_is_json() {
+        let inner = Document {
+            fields: vec![("b".into(), Value::Int(1))],
+        };
+        let fields = vec![
+            ("a".into(), Value::Document(inner)),
+            ("n".into(), Value::Int(1)),
+        ];
+        let mut table = ResultTable::documents();
+        table.add_documents(vec![Document { fields }]);
+        assert!(table.is_json(0, 0) && !table.is_json(0, 1));
+        let json = table.json_part(0, 0).json_of_cell();
+        assert!(json.starts_with("{\n  \"b\": "), "{json}");
     }
 }

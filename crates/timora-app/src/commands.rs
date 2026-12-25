@@ -5,15 +5,19 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 use crate::{
     connections::AddConnection,
     explorer,
+    files::{self, OpenFolder},
     query::{
-        self, CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, OpenFile, RunQuery,
-        SaveQuery, SaveQueryAs,
+        self, CancelQuery, CloseQuery, CopyResult, CopyWithNames, NewQuery, OpenCellJson, OpenFile,
+        RunQuery, SaveQuery, SaveQueryAs,
     },
     theme::{
         self, AppTheme, Appearance, UseDarkAppearance, UseLightAppearance, UseMonarch, UseMorpho,
         UseSystemAppearance,
     },
-    workspace::{self, OpenSettings, Search, ToggleResults, ToggleSidebar},
+    workspace::{
+        self, OpenSettings, Search, ShowConnections, ShowFiles, ShowHistory, ToggleResults,
+        ToggleSidebar,
+    },
 };
 
 actions!(timora, [Quit]);
@@ -38,6 +42,7 @@ macro_rules! shortcut {
 /// bindings must come first.
 pub fn init(cx: &mut App) {
     explorer::init(cx);
+    files::init(cx);
     query::init(cx);
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
@@ -56,6 +61,7 @@ pub fn init(cx: &mut App) {
         // The kit's name for its table.
         KeyBinding::new(shortcut!("c"), CopyResult, Some("DataTable")),
         KeyBinding::new(shortcut!("shift-c"), CopyWithNames, Some("DataTable")),
+        KeyBinding::new("enter", OpenCellJson, Some("DataTable")),
     ]);
     // Deferred, because the window that got the shortcut is still busy with it.
     cx.on_action(|_: &Quit, cx| cx.defer(workspace::quit));
@@ -75,6 +81,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Query", NewQuery),
             MenuItem::action("Open…", OpenFile),
+            MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::separator(),
             MenuItem::action("Save", SaveQuery),
             MenuItem::action("Save As…", SaveQueryAs),
@@ -89,6 +96,10 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Search Tables and Commands…", Search),
+            MenuItem::separator(),
+            MenuItem::action("Connections", ShowConnections),
+            MenuItem::action("Files", ShowFiles),
+            MenuItem::action("History", ShowHistory),
             MenuItem::separator(),
             MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
             MenuItem::action("Show or Hide Results", ToggleResults),
@@ -128,7 +139,7 @@ mod tests {
         let connections = Setup::new().connections(cx);
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
             let workspace =
-                cx.new(|cx| Workspace::new(connections, TabFolder::open(None), window, cx));
+                cx.new(|cx| Workspace::new(connections, TabFolder::open(None), None, window, cx));
             Root::new(workspace, window, cx)
         });
         cx.update_window(window.into(), |_, window, cx| {

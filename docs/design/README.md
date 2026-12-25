@@ -91,5 +91,4 @@ The app differs from the pictures in these points:
 - The strip of the kit that selects a row is left of the row numbers.
 - `Table | JSON` stands next to Export for documents.
 
-Not built yet, so leave each out until it works: Files and History.
 The settings hold the theme, whether it is light or dark, and the font.

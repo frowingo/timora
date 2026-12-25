@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod mongo;
+mod past;
 mod tabs;
 
 /// Titles of the open tabs, with the active one in brackets.
