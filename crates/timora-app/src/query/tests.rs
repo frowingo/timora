@@ -75,6 +75,9 @@ fn closing_the_last_tab_opens_an_empty_one(cx: &mut TestAppContext) {
         assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "SELECT 1");
 
         window.click(("close-query", 1usize), cx);
+        window.render_frame(cx);
+        let answer = window.within("surface").find_by_label("Close");
+        click_at(answer.bounds().center(), window, cx);
         assert_eq!(tabs(&pane, cx), ["[Query 2]"]);
         assert_eq!(pane.read(cx).tabs[0].view.read(cx).text(cx), "");
     })
@@ -426,6 +429,12 @@ fn closing_a_tab_cancels_its_query(cx: &mut TestAppContext) {
     wait_until_asked(&setup, &ui, "wait a", cx);
 
     ui.click(("close-query", 1usize), cx);
+    let (_, text) = ui.question(cx).expect("a question");
+    assert_eq!(
+        text,
+        "Its text is not saved and will be lost. What is still running in it will be cancelled."
+    );
+    ui.answer("Close", cx);
     wait_until_cancelled(&setup, &ui, "wait a", cx);
     ui.wait_until("the session to close", cx, |_| {
         setup.driver.sessions.load(Ordering::SeqCst) == 0
@@ -953,4 +962,184 @@ fn only_visible_columns_are_drawn(cx: &mut TestAppContext) {
     wait_for_status(&ui, "Completed · 1 row · ", cx);
     let drawn = cells(&ui, cx).len();
     assert!((1..100).contains(&drawn), "{drawn} columns are drawn");
+}
+
+/// Every way of closing the active tab.
+fn close_tab(ui: &Ui, way: usize, number: usize, cx: &mut TestAppContext) {
+    match way {
+        0 => ui.click(("close-query", number), cx),
+        1 => ui.with(cx, |window, cx| window.press("secondary-w", cx)),
+        _ => ui.command(CloseQuery, cx),
+    }
+}
+
+fn has_tab(ui: &Ui, number: usize, cx: &mut TestAppContext) -> bool {
+    ui.with(cx, |window, _| {
+        window.try_find(("close-query", number)).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_with_text_asks_first(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    let mut number = 1;
+    for way in 0..3 {
+        write(&ui, "SELECT 1", cx);
+        close_tab(&ui, way, number, cx);
+        let (title, text) = ui.question(cx).expect("a question");
+        assert_eq!(title, format!("Close “Query {number}”?"));
+        assert_eq!(text, "Its text is not saved and will be lost.");
+        // The same shortcut again does not add a second question.
+        ui.with(cx, |window, cx| window.press("secondary-w", cx));
+        assert!(ui.question(cx).is_some());
+
+        ui.escape(cx);
+        assert_eq!(ui.question(cx), None);
+        assert!(has_tab(&ui, number, cx), "Escape keeps it");
+        close_tab(&ui, way, number, cx);
+        ui.answer("Cancel", cx);
+        assert!(has_tab(&ui, number, cx), "Cancel keeps it");
+
+        close_tab(&ui, way, number, cx);
+        ui.answer("Close", cx);
+        assert!(!has_tab(&ui, number, cx));
+        number += 1;
+
+        for blank in ["", " \n\t "] {
+            write(&ui, blank, cx);
+            close_tab(&ui, way, number, cx);
+            assert_eq!(ui.question(cx), None);
+            assert!(!has_tab(&ui, number, cx));
+            number += 1;
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn quitting_asks_once_for_all_tabs(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    write(&ui, "SELECT 1", cx);
+    ui.click("new-query", cx);
+    for quit in 0..3 {
+        let leave = |cx: &mut TestAppContext| match quit {
+            0 => assert!(!ui.close_window(cx)),
+            1 => ui.with(cx, |window, cx| window.press("secondary-q", cx)),
+            _ => ui.command(crate::commands::Quit, cx),
+        };
+        leave(cx);
+        let one = "The text of “Query 1” is not saved and will be lost.".to_owned();
+        assert_eq!(ui.question(cx), Some(("Quit Timora?".into(), one)));
+        ui.escape(cx);
+        assert_eq!(ui.question(cx), None);
+        assert!(ui.window_is_open(cx));
+    }
+
+    setup.driver.state().held.insert("wait a".into());
+    run(&ui, "wait a", cx);
+    wait_until_asked(&setup, &ui, "wait a", cx);
+    ui.with(cx, |window, cx| window.press("secondary-q", cx));
+    let (_, text) = ui.question(cx).expect("a question");
+    assert_eq!(
+        text,
+        "The text of 2 queries is not saved and will be lost. What is still running will be \
+         cancelled."
+    );
+    ui.answer("Quit", cx);
+    assert!(!ui.window_is_open(cx));
+    // There is no window left to wait with.
+    let started = std::time::Instant::now();
+    while setup.driver.sessions.load(Ordering::SeqCst) > 0 {
+        assert!(started.elapsed().as_secs() < 20, "the session stays open");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(setup.driver.state().cancelled.contains(&"wait a".into()));
+}
+
+#[gpui_kit::test]
+fn quitting_without_text_does_not_ask(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    write(&ui, "  \n", cx);
+    assert!(ui.close_window(cx));
+    ui.with(cx, |window, cx| window.press("secondary-q", cx));
+    assert!(!ui.window_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn quitting_asks_above_an_open_form(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    write(&ui, "SELECT 1", cx);
+    ui.click("add-connection", cx);
+    assert!(!ui.close_window(cx));
+    assert!(!ui.close_window(cx), "again, without a second question");
+    ui.escape(cx);
+    assert_eq!(ui.question(cx), None);
+    assert!(ui.form_is_open(cx));
+}
+
+/// Saves another server for a connection.
+fn move_connection(ui: &Ui, saved: &SavedConnection, host: &str, cx: &mut TestAppContext) {
+    ui.choose(saved, "Edit…", cx);
+    ui.fill("connection-host", host, cx);
+    ui.fill("connection-name", host, cx);
+    ui.click("save-connection", cx);
+    assert!(!ui.form_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_tab_stays_on_the_old_server_until_it_reconnects(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup(cx);
+    move_connection(&ui, &saved, "other", cx);
+
+    let shown = |ui: &Ui, cx: &mut TestAppContext| ui.label("choose-connection", cx).unwrap();
+    assert_eq!(shown(&ui, cx), "Connection: server");
+    assert!(ui.has("connection-changed", cx));
+    run(&ui, "print a", cx);
+    wait_for_status(&ui, "Completed · ", cx);
+    assert_eq!(setup.driver.state().host.as_deref(), Some("server"));
+    assert_eq!(setup.driver.sessions.load(Ordering::SeqCst), 1);
+
+    // A new tab has no session to keep.
+    ui.click("new-query", cx);
+    assert_eq!(shown(&ui, cx), "Connection: other");
+    assert!(!ui.has("connection-changed", cx));
+    close_tab(&ui, 0, 2, cx);
+
+    ui.click("reconnect", cx);
+    ui.wait_until("the new session", cx, |_| {
+        setup.driver.state().host.as_deref() == Some("other")
+    });
+    assert_eq!(shown(&ui, cx), "Connection: other");
+    assert!(!ui.has("connection-changed", cx));
+}
+
+#[gpui_kit::test]
+fn a_lost_session_does_not_move_to_the_new_server_by_itself(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup(cx);
+    move_connection(&ui, &saved, "other", cx);
+    run(&ui, "lose", cx);
+    wait_for_label(&ui, "query-notice", "Session reset", cx);
+    assert_eq!(
+        ui.label("choose-connection", cx).as_deref(),
+        Some("Connection: other")
+    );
+    assert_eq!(setup.driver.state().host.as_deref(), Some("server"));
+
+    run(&ui, "print a", cx);
+    wait_for_status(&ui, "Completed · ", cx);
+    assert_eq!(setup.driver.state().host.as_deref(), Some("other"));
+}
+
+#[gpui_kit::test]
+fn a_new_name_is_shown_without_reconnecting(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup(cx);
+    ui.choose(&saved, "Edit…", cx);
+    ui.fill("connection-name", "Sales", cx);
+    ui.click("save-connection", cx);
+    assert_eq!(
+        ui.label("choose-connection", cx).as_deref(),
+        Some("Connection: Sales")
+    );
+    assert!(!ui.has("connection-changed", cx));
+    assert_eq!(setup.driver.sessions.load(Ordering::SeqCst), 1);
 }

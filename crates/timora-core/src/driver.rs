@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use crate::{ConnectionOptions, DatabaseKind, DriverError, QueryOutput, RowCount};
+use crate::{ConnectionOptions, DatabaseKind, DriverError, Highlighter, QueryOutput, RowCount};
 
 /// The row limit of a query unless the user chooses another.
 pub const DEFAULT_ROW_LIMIT: usize = 1_000;
@@ -17,6 +17,11 @@ pub trait Driver: Send + Sync {
     /// in doubt the answer is no, and the interface asks the user.
     fn only_reads(&self, _query: &str) -> bool {
         false
+    }
+
+    /// Colours for its query language, or `None` to show plain text.
+    fn highlighter(&self) -> Option<&'static dyn Highlighter> {
+        None
     }
 
     /// Opens a connection. Dropping the future abandons the attempt.

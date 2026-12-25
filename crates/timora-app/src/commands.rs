@@ -43,7 +43,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("c"), CopyResult, Some("DataTable")),
         KeyBinding::new(shortcut!("shift-c"), CopyWithNames, Some("DataTable")),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Deferred, because the window that got the shortcut is still busy with it.
+    cx.on_action(|_: &Quit, cx| cx.defer(workspace::quit));
     cx.set_menus(vec![
         Menu::new("Timora").items([MenuItem::action("Quit Timora", Quit)]),
         Menu::new("File").items([

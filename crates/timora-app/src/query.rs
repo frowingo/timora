@@ -1,7 +1,9 @@
 //! Open queries, in tabs.
 
+mod closing;
 mod export;
 mod export_all;
+mod highlight;
 mod output;
 mod result;
 mod tab;
@@ -21,9 +23,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use crate::connections::{ConnectionId, Connections};
+use crate::connections::{Connections, SavedConnection};
 
 use tab::QueryTab;
+
+pub use closing::ask_to_quit;
 
 actions!(
     query,
@@ -85,7 +89,7 @@ impl QueryPane {
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let number = self.active().read(cx).number();
-        self.close(number, window, cx);
+        self.ask_to_close(number, window, cx);
     }
 
     pub fn run_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -98,12 +102,15 @@ impl QueryPane {
         self.active().clone().update(cx, |tab, cx| tab.cancel(cx));
     }
 
-    /// The connections the queries have open sessions on.
-    pub fn connected(&self, cx: &gpui_kit::App) -> Vec<ConnectionId> {
+    /// The connections the queries have open sessions on, with the details that
+    /// each session uses.
+    pub fn connected<'a>(
+        &'a self,
+        cx: &'a gpui_kit::App,
+    ) -> impl Iterator<Item = &'a SavedConnection> {
         self.tabs
             .iter()
             .filter_map(|tab| tab.view.read(cx).connected())
-            .collect()
     }
 
     fn active(&self) -> &Entity<QueryTab> {
@@ -162,7 +169,7 @@ impl QueryPane {
                             .accessibility_label(close)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close(number, window, cx);
+                                this.ask_to_close(number, window, cx);
                             })),
                     )
             }))

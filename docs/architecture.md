@@ -99,10 +99,28 @@ the file, the keychain, the runtime and the driver, and tests replace them.
   reads the file again first, so two windows do not undo each other.
 - A damaged file is renamed and the user is told where it is. A file that cannot
   be read, or that a newer Timora wrote, is left alone and changes are refused.
-- Saving stores the password first, deleting removes it first. If the keychain
+- Adding stores the password first, deleting removes it first. If the keychain
   refuses, the list does not change and the user sees why.
+- Editing keeps the identity. It writes the file first and then a new password,
+  and puts the old details back if the keychain refuses. An empty password keeps
+  the saved one, which is read only if the user presses Test.
 - A password is read only when connecting, by `Connections::open`, because the
   system may ask the user. A missing password is an error with its own message.
+
+### Editing a connection that is open
+
+A session cannot move to another server, and closing it would lose temporary
+tables and open transactions. So if the server, the port or the user changes,
+every open session stays where it is until the user reconnects
+(`SavedConnection::leads_to_same_place`):
+
+- A tab keeps showing the old name, with a warning that says where it runs and a
+  Reconnect button. The explorer marks the connection with "(old details)" and
+  offers Reconnect in its menu.
+- If such a session is lost, nothing connects to the new server by itself. The
+  next run does, and the tab says so.
+- New tabs use the new details. Other changes, such as the name, are shown at
+  once. A new password or default database is used by the next session.
 
 ## Explorer
 
@@ -142,6 +160,13 @@ into rows for the kit's tree, which draws only the visible ones.
 - When a session ends, the tab connects again once and says that temporary
   tables and transactions are gone. It never runs the query again by itself. As
   in the explorer, a lost connection is noticed at the next request.
+- Text is not saved, so closing a tab that has some asks first. Closing the window
+  or quitting asks once for all tabs (`query/closing.rs`). Whatever closes the
+  window must go through `Workspace::close` or `may_close`. macOS does not let the
+  app ask when it is ended from the Dock or by logging out, because GPUI does not
+  pass that question on.
+- Colours come from the driver, see
+  [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.
 

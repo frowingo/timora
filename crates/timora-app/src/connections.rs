@@ -10,7 +10,7 @@ use gpui_kit::{AppContext as _, Context, SharedString, Task, actions};
 use secrecy::SecretString;
 use timora_core::{
     Capabilities, ConnectionOptions, DatabaseKind, Driver, DriverError, DriverRuntime, ErrorKind,
-    Events, RequestHandle, Session,
+    Events, Highlighter, RequestHandle, Session,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -147,12 +147,17 @@ impl Connections {
         self.runtime.open(Arc::clone(&self.driver), options)
     }
 
-    /// Reads the password and starts connecting. Dropping the task stops both.
     /// Whether running this query a second time is certain to change nothing.
     pub fn only_reads(&self, query: &str) -> bool {
         self.driver.only_reads(query)
     }
 
+    /// Colours for the text of a query.
+    pub fn highlighter(&self) -> Option<&'static dyn Highlighter> {
+        self.driver.highlighter()
+    }
+
+    /// Reads the password and starts connecting. Dropping the task stops both.
     pub fn open(
         &self,
         connection: &SavedConnection,
@@ -170,8 +175,8 @@ impl Connections {
                 })?
                 .ok_or_else(|| {
                     Problem::password(
-                        "The system keychain has no password for this connection. Delete the \
-                         connection and add it again."
+                        "The system keychain has no password for this connection. Edit the \
+                         connection and enter it again."
                             .into(),
                     )
                 })?;
@@ -217,6 +222,47 @@ impl Connections {
                     Err(error.into())
                 }
             }
+        })
+    }
+
+    /// Changes a saved connection. Without a password the saved one stays, and is
+    /// not read. If the keychain refuses a new one, the old details come back.
+    ///
+    /// The file comes first, because it can be put back without knowing a
+    /// secret. The old password would have to be read for that.
+    pub fn change(
+        &mut self,
+        connection: SavedConnection,
+        password: Option<SecretString>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let passwords = Rc::clone(&self.passwords);
+        let file = Arc::clone(&self.file);
+        cx.spawn(async move |this, cx| {
+            let (id, user) = (connection.id, connection.user.clone());
+            let replace = |connection| {
+                let file = Arc::clone(&file);
+                cx.background_spawn(async move { file.replace(connection) })
+            };
+            let (mut loaded, before) = replace(connection).await?;
+            let mut result = Ok(());
+            if let Some(password) = password {
+                let save = cx.update(|cx| passwords.save(id, &user, &password, cx));
+                if let Err(error) = save.await {
+                    let refused = format!("The system keychain did not save the password. {error}");
+                    result = Err(match replace(before).await {
+                        Ok((restored, _)) => {
+                            loaded = restored;
+                            refused
+                        }
+                        Err(error) => format!(
+                            "{refused} The other changes were saved and could not be undone. {error}"
+                        ),
+                    });
+                }
+            }
+            let _ = this.update(cx, |this, cx| this.show(loaded, cx));
+            result.map_err(SharedString::from)
         })
     }
 

@@ -106,9 +106,26 @@ impl Explorer {
         explorer
     }
 
-    pub fn is_connected(&self, id: ConnectionId, cx: &App) -> bool {
-        self.catalog(id)
-            .is_some_and(|catalog| catalog.read(cx).is_connected())
+    /// The connections that are open, with the details each of them uses, in
+    /// the order of the list.
+    pub fn connected<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a SavedConnection> {
+        let saved = self.connections.read(cx).list().unwrap_or_default();
+        saved
+            .iter()
+            .filter_map(|saved| self.catalog(saved.id))
+            .map(|catalog| catalog.read(cx))
+            .filter(|catalog| catalog.is_connected())
+            .map(Catalog::connection)
+    }
+
+    /// The details an open connection still uses, if the saved ones now lead
+    /// somewhere else.
+    fn outdated<'a>(&'a self, id: ConnectionId, cx: &'a App) -> Option<&'a SavedConnection> {
+        let catalog = self.catalog(id)?.read(cx);
+        let saved = self.connections.read(cx).list()?;
+        let saved = saved.iter().find(|saved| saved.id == id)?;
+        let used = catalog.connection();
+        (!catalog.is_closed() && !used.leads_to_same_place(saved)).then_some(used)
     }
 
     fn catalog(&self, connection: ConnectionId) -> Option<&Entity<Catalog>> {
@@ -123,11 +140,30 @@ impl Explorer {
             .cloned()
     }
 
-    /// Follows a change to the list. A deleted connection is closed.
+    /// Follows a change to the list. A deleted connection is closed. One that
+    /// now leads somewhere else stays open as it is until the user reconnects.
     fn show_connections(&mut self, cx: &mut Context<Self>) {
         let connections = self.connections.read(cx).list().unwrap_or_default();
-        self.open
-            .retain(|id, _| connections.iter().any(|connection| connection.id == *id));
+        let connections: HashMap<_, _> = connections
+            .iter()
+            .map(|connection| (connection.id, connection.clone()))
+            .collect();
+        self.open.retain(|id, open| {
+            let Some(saved) = connections.get(id) else {
+                return false;
+            };
+            let same_place = open
+                .catalog
+                .read(cx)
+                .connection()
+                .leads_to_same_place(saved);
+            if same_place {
+                let saved = saved.clone();
+                open.catalog.update(cx, |catalog, _| catalog.follow(saved));
+            }
+            // What a closed one listed belongs to the old place.
+            same_place || !open.catalog.read(cx).is_closed()
+        });
         self.update_tree(cx);
     }
 
@@ -140,6 +176,9 @@ impl Explorer {
             return;
         };
         match (self.catalog(row.connection).cloned(), expanded) {
+            (Some(_), true) if self.is_elsewhere(row.connection, cx) => {
+                self.connect(row.connection, cx);
+            }
             (Some(catalog), true) => {
                 catalog.update(cx, |catalog, cx| catalog.expand(&row.place, cx));
             }
@@ -174,10 +213,26 @@ impl Explorer {
 
     /// Loads a place again, or connects again if the connection is closed.
     fn refresh(&mut self, row: &Row, cx: &mut Context<Self>) {
+        if self.is_elsewhere(row.connection, cx) {
+            self.connect(row.connection, cx);
+            return;
+        }
         match self.catalog(row.connection).cloned() {
             Some(catalog) => catalog.update(cx, |catalog, cx| catalog.refresh(&row.place, cx)),
             None => self.connect(row.connection, cx),
         }
+    }
+
+    /// Whether a lost connection was changed, so that connecting again must not
+    /// bring back what it listed.
+    fn is_elsewhere(&self, id: ConnectionId, cx: &App) -> bool {
+        let Some(catalog) = self.catalog(id).map(|catalog| catalog.read(cx)) else {
+            return false;
+        };
+        catalog.is_closed()
+            && self
+                .saved(id, cx)
+                .is_some_and(|saved| !saved.leads_to_same_place(catalog.connection()))
     }
 
     fn cancel(&mut self, row: &Row, cx: &mut Context<Self>) {
@@ -221,7 +276,13 @@ impl Explorer {
             .list()
             .unwrap_or_default()
             .iter()
-            .map(|connection| (connection.id, SharedString::from(&connection.name)))
+            .map(|connection| {
+                let name = match self.outdated(connection.id, cx) {
+                    Some(_) => format!("{} (old details)", connection.name).into(),
+                    None => SharedString::from(&connection.name),
+                };
+                (connection.id, name)
+            })
             .collect();
         let items: Vec<_> = connections
             .into_iter()
@@ -335,7 +396,7 @@ impl Explorer {
                     .accessibility_label("Add Connection…")
                     .tooltip_with_action("Add Connection…", &AddConnection, None)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        open_form(&this.connections, window, cx);
+                        open_form(&this.connections, None, window, cx);
                     })),
             )
     }
@@ -360,7 +421,7 @@ impl Explorer {
                     Button::new("add-first-connection")
                         .label("Add Connection…")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            open_form(&this.connections, window, cx);
+                            open_form(&this.connections, None, window, cx);
                         })),
                 ),
             )
@@ -411,6 +472,29 @@ impl Explorer {
                 .flex_shrink_0()
                 .p_2()
                 .child(Alert::error("alert", message.clone()).title(*title)),
+        )
+    }
+
+    /// Says where the selected connection really leads after it was changed.
+    fn render_outdated(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let row = self.selected(cx)?;
+        let SavedConnection {
+            host, port, user, ..
+        } = self.outdated(row.connection, cx)?;
+        let title = "Old details in use";
+        let message = format!(
+            "The explorer is connected to {host}:{port} as {user}. Choose Reconnect from the menu of \
+             the connection to use the new details."
+        );
+        Some(
+            div()
+                .id("explorer-outdated")
+                .role(gpui_kit::Role::Group)
+                .aria_label(title)
+                .test_support()
+                .flex_shrink_0()
+                .p_2()
+                .child(Alert::warning("alert", message).title(title)),
         )
     }
 }
@@ -591,6 +675,7 @@ fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App)
                 this.connect(row.connection, cx)
             }))
             .separator()
+            .item(edit_command(explorer, row))
             .item(delete_command(explorer, row));
     };
     let loading = catalog.is_loading(&row.place);
@@ -616,10 +701,31 @@ fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App)
                     this.disconnect(row.connection, cx);
                 }))
             })
+            .when(this.outdated(row.connection, cx).is_some(), |menu| {
+                menu.item(command("Reconnect", |this, row, cx| {
+                    this.connect(row.connection, cx);
+                }))
+            })
             .separator()
+            .item(edit_command(explorer, row))
             .item(delete_command(explorer, row))
         },
     )
+}
+
+fn edit_command(explorer: &Entity<Explorer>, row: &Row) -> PopupMenuItem {
+    let explorer = explorer.downgrade();
+    let id = row.connection;
+    PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
+        let Some(explorer) = explorer.upgrade() else {
+            return;
+        };
+        let explorer = explorer.read(cx);
+        let connections = explorer.connections.clone();
+        if let Some(connection) = explorer.saved(id, cx) {
+            open_form(&connections, Some(connection), window, cx);
+        }
+    })
 }
 
 fn delete_command(explorer: &Entity<Explorer>, row: &Row) -> PopupMenuItem {
@@ -705,6 +811,7 @@ impl Render for Explorer {
                 )
             })
             .child(self.render_list(cx))
+            .children(self.render_outdated(cx))
             .children(self.render_problem(cx))
     }
 }

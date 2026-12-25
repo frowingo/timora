@@ -47,6 +47,15 @@ pub struct SavedConnection {
     pub trust_server_certificate: bool,
 }
 
+impl SavedConnection {
+    /// Whether a session opened with one is what the other would open. If not,
+    /// a session that stays open after a change is somewhere else than the
+    /// connection now says. The database only matters for new sessions.
+    pub fn leads_to_same_place(&self, other: &Self) -> bool {
+        (&self.host, self.port, &self.user) == (&other.host, other.port, &other.user)
+    }
+}
+
 #[derive(Deserialize)]
 struct Header {
     version: u32,
@@ -108,6 +117,20 @@ impl ConnectionFile {
             change(connections);
             true
         })
+    }
+
+    /// Replaces the connection with the same identity, and returns the old one.
+    pub fn replace(&self, changed: SavedConnection) -> Result<(Loaded, SavedConnection), String> {
+        let mut before = None;
+        let loaded = self.access(|connections| {
+            let mut saved = connections.iter_mut();
+            before = saved
+                .find(|saved| saved.id == changed.id)
+                .map(|saved| std::mem::replace(saved, changed));
+            before.is_some()
+        })?;
+        let before = before.ok_or("This connection was deleted in the meantime.")?;
+        Ok((loaded, before))
     }
 
     /// `change` says whether to write the list.

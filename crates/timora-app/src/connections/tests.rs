@@ -241,3 +241,143 @@ fn tests_a_connection_to_sql_server(cx: &mut TestAppContext) {
     ui.fill("connection-port", "1", cx);
     expect_error("Couldn’t reach the server", cx);
 }
+
+/// A saved connection, whose form for editing is open.
+fn edit(setup: &Setup, ui: &Ui, cx: &mut TestAppContext) -> SavedConnection {
+    ui.fill_form("db.example.com", cx);
+    ui.fill("connection-database", "sales", cx);
+    ui.click("save-connection", cx);
+    let [saved] = setup.saved().try_into().unwrap();
+    ui.choose(&saved, "Edit…", cx);
+    saved
+}
+
+#[gpui_kit::test]
+fn editing_keeps_the_password_without_reading_it(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    let saved = edit(&setup, &ui, cx);
+
+    ui.with(cx, |window, _| {
+        let value = |id: &'static str| window.find(id).value().unwrap_or_default().to_owned();
+        assert_eq!(value("connection-host"), "db.example.com");
+        assert_eq!(value("connection-port"), "1433");
+        assert_eq!(value("connection-user"), "reader");
+        assert_eq!(value("connection-database"), "sales");
+        assert_eq!(value("connection-name"), "", "it follows the server");
+        assert_eq!(value("connection-password"), "");
+    });
+    ui.fill("connection-host", "new.example.com", cx);
+    ui.fill("connection-user", "writer", cx);
+    ui.click("save-connection", cx);
+
+    assert!(!ui.form_is_open(cx));
+    assert_eq!(ui.rows(cx), ["new.example.com"]);
+    let changed = SavedConnection {
+        name: "new.example.com".into(),
+        host: "new.example.com".into(),
+        user: "writer".into(),
+        ..saved.clone()
+    };
+    assert_eq!(setup.saved(), [changed]);
+    assert_eq!(setup.passwords.saved.borrow()[&saved.id], PASSWORD);
+    assert_eq!(setup.passwords.reads.get(), 0);
+}
+
+#[gpui_kit::test]
+fn a_changed_password_replaces_the_saved_one(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    let saved = edit(&setup, &ui, cx);
+
+    ui.fill("connection-password", "Another-1", cx);
+    ui.click("save-connection", cx);
+
+    assert!(!ui.form_is_open(cx));
+    let passwords = setup.passwords.saved.borrow();
+    assert_eq!(passwords.len(), 1);
+    assert_eq!(passwords[&saved.id], "Another-1");
+    assert_eq!(setup.saved(), [saved]);
+}
+
+#[gpui_kit::test]
+fn a_refusing_keychain_or_file_leaves_everything_as_it_was(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    let saved = edit(&setup, &ui, cx);
+    ui.fill("connection-host", "new.example.com", cx);
+    ui.fill("connection-password", "Another-1", cx);
+
+    setup.passwords.refuse.set(true);
+    ui.click("save-connection", cx);
+    assert!(ui.has("connection-error", cx));
+    assert_eq!(setup.saved(), std::slice::from_ref(&saved));
+    assert_eq!(setup.passwords.saved.borrow()[&saved.id], PASSWORD);
+
+    // Works for root too, unlike taking away permissions.
+    setup.passwords.refuse.set(false);
+    let blocked = setup.folder.path().join("connections.json.new");
+    fs::create_dir(&blocked).unwrap();
+    ui.click("save-connection", cx);
+    assert!(ui.has("connection-error", cx));
+    assert_eq!(setup.saved(), std::slice::from_ref(&saved));
+    assert_eq!(setup.passwords.saved.borrow()[&saved.id], PASSWORD);
+
+    fs::remove_dir(&blocked).unwrap();
+    ui.click("save-connection", cx);
+    assert_eq!(ui.rows(cx), ["new.example.com"], "trying again works");
+    assert_eq!(setup.passwords.saved.borrow()[&saved.id], "Another-1");
+}
+
+#[gpui_kit::test]
+fn editing_a_connection_deleted_elsewhere_is_an_error(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    edit(&setup, &ui, cx);
+    ConnectionFile::at(setup.file()).change(Vec::clear).unwrap();
+
+    ui.click("save-connection", cx);
+    assert!(ui.has("connection-error", cx));
+    assert!(setup.saved().is_empty(), "it does not come back");
+}
+
+#[gpui_kit::test]
+fn testing_an_edited_connection_uses_the_saved_password(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    edit(&setup, &ui, cx);
+    let test = |cx: &mut TestAppContext| {
+        ui.click("test-connection", cx);
+        ui.wait_until("the test to end", cx, |window| {
+            window.try_find("test-connection").is_some()
+        });
+        ui.label("test-status", cx).unwrap_or_default()
+    };
+
+    ui.fill("connection-host", "new.example.com", cx);
+    assert_eq!(setup.passwords.reads.get(), 0);
+    assert_eq!(test(cx), "Connected");
+    assert_eq!(setup.passwords.reads.get(), 1);
+    assert_eq!(setup.driver.state().password.as_deref(), Some(PASSWORD));
+    assert_eq!(
+        setup.driver.state().host.as_deref(),
+        Some("new.example.com")
+    );
+
+    ui.fill("connection-password", "Another-1", cx);
+    assert_eq!(test(cx), "Connected");
+    assert_eq!(setup.passwords.reads.get(), 1);
+    assert_eq!(setup.driver.state().password.as_deref(), Some("Another-1"));
+
+    ui.with(cx, |window, cx| {
+        window.click("connection-password", cx);
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    setup.passwords.refuse.set(true);
+    test(cx);
+    assert_eq!(
+        ui.label("connection-error", cx).as_deref(),
+        Some("No password")
+    );
+}

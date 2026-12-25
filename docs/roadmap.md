@@ -23,7 +23,7 @@ simple queries without the app ever freezing.
   `docs/decisions/0005-patched-tiberius.md`
 - [x] Add, test, save and delete a connection. Passwords go through a small
   interface: the system keychain in the app, memory in tests
-- [ ] Edit a saved connection
+- [x] Edit a saved connection
 - [x] Explorer: databases, schemas, tables, estimated row counts
 - [x] Run a query, show results in a virtualised table, show messages
 - [x] Cancel a running query from the interface. If the session ends, reconnect
@@ -32,9 +32,8 @@ simple queries without the app ever freezing.
 - [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
 - [x] Copy cells and rows from a result
 - [x] Export all rows of a result to Excel or CSV, also past the row limit
-- [ ] Highlight T-SQL: the SQL grammar does not know `TOP`, so the rest of that
-  statement loses its colours
-- [ ] Ask before closing a tab that has text in it (it is lost today)
+- [x] Highlight T-SQL, also while a statement is unfinished
+- [x] Ask before the text of a query is lost: closing a tab, the window or the app
 
 ## Phase 2: PostgreSQL and MongoDB
 

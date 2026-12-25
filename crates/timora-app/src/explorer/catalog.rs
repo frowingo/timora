@@ -147,6 +147,22 @@ impl Catalog {
         matches!(self.link, Link::Open)
     }
 
+    /// Neither open nor being opened.
+    pub fn is_closed(&self) -> bool {
+        matches!(self.link, Link::Closed(_))
+    }
+
+    /// The details it was opened with.
+    pub fn connection(&self) -> &SavedConnection {
+        &self.connection
+    }
+
+    /// Takes over a change that does not concern the open session, such as
+    /// another name.
+    pub fn follow(&mut self, connection: SavedConnection) {
+        self.connection = connection;
+    }
+
     pub fn is_expanded(&self, place: &Place) -> bool {
         self.folders
             .get(place)
