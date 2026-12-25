@@ -28,8 +28,9 @@ use crate::connections::SavedConnection;
 /// Raise this when an older Timora could no longer read the list, or would lose
 /// something by writing it.
 ///
-/// 2 added queries and connections for MongoDB.
-const VERSION: u32 = 2;
+/// 2 added queries and connections for MongoDB. 3 added files that are only
+/// shown, which would look empty and could be overwritten.
+const VERSION: u32 = 3;
 /// The most that a crash can lose, and how often a long text is written while
 /// the user types.
 const DELAY: Duration = Duration::from_secs(1);
@@ -40,7 +41,11 @@ const LOCK: &str = "lock";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct About {
     pub id: Uuid,
+    /// Only for older versions, which named the tab after it.
     pub number: usize,
+    /// The number in the name of a tab without a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<usize>,
     #[serde(default)]
     pub kind: Kind,
     #[serde(default)]
@@ -60,6 +65,9 @@ pub struct KeptFile {
     pub marked: bool,
     /// The tab has changes that are not in the file.
     pub changed: bool,
+    /// It cannot be edited, so its text is not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_shown: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -273,9 +281,10 @@ impl TabFolder {
                     // Missing, or still there under its old name.
                     let _ = fs::rename(folder.join(&name), &aside);
                     notices.push(format!(
-                        "The text of tab {} could not be read: {error}. What is left of it is in \
+                        "The text of “{} {}” could not be read: {error}. What is left of it is in \
                          {}.",
-                        about.number,
+                        about.kind.untitled(),
+                        about.named.unwrap_or(about.number),
                         folder.display()
                     ));
                     continue;
@@ -425,6 +434,7 @@ fn from_texts(texts: &mut [TextFile]) -> List {
             about: About {
                 id: text.tab,
                 number: tabs.len() + 1,
+                named: None,
                 kind: Kind::Sql,
                 decided: Decided::Content,
                 file: None,
@@ -606,6 +616,7 @@ mod tests {
             about: About {
                 id: Uuid::new_v4(),
                 number,
+                named: None,
                 kind: Kind::Sql,
                 decided: Decided::Content,
                 file: None,
@@ -762,7 +773,7 @@ mod tests {
 
         let (_folder, restored) = open(root.path());
         assert_eq!(texts(&restored), ["two"]);
-        assert!(restored.notice.unwrap().contains("tab 1"));
+        assert!(restored.notice.unwrap().contains("“Query 1”"));
     }
 
     #[test]
@@ -770,13 +781,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let newer = root.path().join("some-window");
         fs::create_dir(&newer).unwrap();
-        fs::write(newer.join(LIST), r#"{ "version": 3 }"#).unwrap();
+        fs::write(newer.join(LIST), r#"{ "version": 4 }"#).unwrap();
 
         let (mut folder, restored) = open(root.path());
         assert!(restored.notice.unwrap().contains("newer version"));
         folder.save(1, &tabs(&["mine"])).unwrap();
         let list = fs::read_to_string(newer.join(LIST)).unwrap();
-        assert_eq!(list, r#"{ "version": 3 }"#);
+        assert_eq!(list, r#"{ "version": 4 }"#);
     }
 
     #[cfg(unix)]

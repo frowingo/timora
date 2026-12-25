@@ -31,6 +31,8 @@ actions!(
 );
 
 const VERSION: u32 = 1;
+/// The name that GPUI has for it.
+const SYSTEM_FONT: &str = ".SystemUIFont";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,13 +100,16 @@ fn colors_of(theme: AppTheme, dark: bool) -> Colors {
 }
 
 /// What `settings.json` holds.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Settings {
     version: u32,
     theme: AppTheme,
     /// Older files do not have it.
     #[serde(default)]
     appearance: Appearance,
+    /// The font of the interface, or that of the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font: Option<SharedString>,
 }
 
 /// The choice and where it is kept.
@@ -112,6 +117,7 @@ struct Settings {
 pub struct ThemeChoice {
     theme: AppTheme,
     appearance: Appearance,
+    font: Option<SharedString>,
     /// `None` keeps it only until the app ends.
     path: Option<PathBuf>,
     /// Writes the last choice.
@@ -135,10 +141,12 @@ impl ThemeChoice {
         let text = path.as_ref().and_then(|path| fs::read(path).ok());
         let settings = text.and_then(|text| serde_json::from_slice::<Settings>(&text).ok());
         Self {
-            theme: settings.map(|settings| settings.theme).unwrap_or_default(),
+            theme: settings.as_ref().map(|all| all.theme).unwrap_or_default(),
             appearance: settings
-                .map(|settings| settings.appearance)
+                .as_ref()
+                .map(|all| all.appearance)
                 .unwrap_or_default(),
+            font: settings.and_then(|all| all.font),
             path,
             saving: None,
         }
@@ -155,6 +163,11 @@ pub fn appearance(cx: &App) -> Appearance {
     cx.try_global::<ThemeChoice>()
         .map(|choice| choice.appearance)
         .unwrap_or_default()
+}
+
+/// `None` is the font of the system.
+pub fn font(cx: &App) -> Option<SharedString> {
+    cx.try_global::<ThemeChoice>()?.font.clone()
 }
 
 /// Makes the themes known to the kit and shows the chosen one.
@@ -195,6 +208,15 @@ fn show(cx: &mut App) {
         Appearance::Dark => ThemeMode::Dark,
     };
     Theme::change(mode, None, cx);
+    // A font that is not installed any more stays chosen, in case it comes back.
+    let installed = |font: &SharedString| {
+        let fonts = cx.text_system().all_font_names();
+        fonts.iter().any(|name| name == font.as_ref())
+    };
+    let font = font(cx).filter(installed);
+    Theme::update(cx, |theme| {
+        theme.font_family = font.unwrap_or(SYSTEM_FONT.into());
+    });
     // The observer from `init` does not see changes of the same update.
     fill_selection(cx);
 }
@@ -237,6 +259,13 @@ pub fn choose_appearance(value: Appearance, cx: &mut App) {
     }
 }
 
+pub fn choose_font(value: Option<SharedString>, cx: &mut App) {
+    if font(cx) != value {
+        cx.global_mut::<ThemeChoice>().font = value;
+        apply(cx);
+    }
+}
+
 /// Shows a new choice and keeps it.
 fn apply(cx: &mut App) {
     let choice = cx.global_mut::<ThemeChoice>();
@@ -244,6 +273,7 @@ fn apply(cx: &mut App) {
         version: VERSION,
         theme: choice.theme,
         appearance: choice.appearance,
+        font: choice.font.clone(),
     };
     let path = choice.path.clone();
     let before = mem::take(&mut choice.saving);
@@ -327,6 +357,9 @@ mod tests {
             assert!(cx.theme().is_dark());
             cx.dispatch_action(&UseLightAppearance);
             assert!(!cx.theme().is_dark());
+            // One that this computer does not have stays chosen.
+            choose_font(Some("No Such Font".into()), cx);
+            assert_eq!(cx.theme().font_family, SYSTEM_FONT);
         });
         cx.run_until_parked();
         cx.update(|cx| {
@@ -338,6 +371,7 @@ mod tests {
         let choice = ThemeChoice::load(Some(path.clone()));
         assert_eq!(choice.theme, AppTheme::Monarch);
         assert_eq!(choice.appearance, Appearance::Light);
+        assert_eq!(choice.font.as_deref(), Some("No Such Font"));
 
         // Before the appearance could be chosen.
         fs::write(&path, r#"{ "version": 1, "theme": "monarch" }"#).unwrap();

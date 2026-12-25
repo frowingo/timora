@@ -122,6 +122,15 @@ impl Kind {
         }
     }
 
+    /// The name of a tab without a file, before its number.
+    pub fn untitled(self) -> &'static str {
+        match self {
+            Self::Sql | Self::MongoDb => "Query",
+            Self::Json => "JSON",
+            Self::Text => "Text",
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Self::Sql => "sql",

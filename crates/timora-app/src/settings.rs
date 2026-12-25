@@ -1,11 +1,14 @@
 //! The settings, shown in place of the connections.
 
 use gpui_kit::{
-    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, TestSupportExt as _, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, StyledExt as _, h_flex,
         radio::{Radio, RadioGroup},
+        searchable_list::SearchableVec,
+        select::{Select, SelectEvent, SelectState},
         v_flex,
     },
     div,
@@ -13,6 +16,7 @@ use gpui_kit::{
 
 use crate::theme::{self, AppTheme, Appearance, ThemeChoice};
 
+const SYSTEM_FONT: &str = "Same as system";
 const THEMES: [(AppTheme, &str); 2] = [
     (AppTheme::Morpho, "Morpho (blue)"),
     (AppTheme::Monarch, "Monarch (orange)"),
@@ -25,16 +29,56 @@ const APPEARANCES: [(Appearance, &str); 3] = [
 
 pub struct SettingsPanel {
     focus: FocusHandle,
-    _changes: Subscription,
+    fonts: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// Asks the system for its fonts.
+    listing: Option<Task<()>>,
+    _changes: [Subscription; 2],
 }
 
 impl SettingsPanel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fonts = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
+        let chosen = cx.subscribe(&fonts, |_, _, event: &SelectEvent<_>, cx| {
+            if let SelectEvent::Confirm(Some(font)) = event {
+                let font: &SharedString = font;
+                theme::choose_font((font != SYSTEM_FONT).then(|| font.clone()), cx);
+            }
+        });
         Self {
+            fonts,
+            listing: None,
             focus: cx.focus_handle(),
             // The menu and the search change them too.
-            _changes: cx.observe_global::<ThemeChoice>(|_, cx| cx.notify()),
+            _changes: [
+                chosen,
+                cx.observe_global::<ThemeChoice>(|_, cx| cx.notify()),
+            ],
         }
+    }
+
+    /// Reads which fonts the system has, each time the settings are opened.
+    pub fn list_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let system = cx.text_system().clone();
+        let names = cx.background_spawn(async move { system.all_font_names() });
+        self.listing = Some(cx.spawn_in(window, async move |this, cx| {
+            // Those with a dot are for the system itself.
+            let names = names
+                .await
+                .into_iter()
+                .filter(|name| !name.starts_with('.'));
+            let names = std::iter::once(SYSTEM_FONT.into()).chain(names.map(SharedString::from));
+            let names = SearchableVec::new(names.collect::<Vec<_>>());
+            // Fails only when the window is closing.
+            let _ = this.update_in(cx, |this, window, cx| {
+                let chosen = theme::font(cx).unwrap_or(SYSTEM_FONT.into());
+                this.fonts.update(cx, |fonts, cx| {
+                    fonts.set_items(names, window, cx);
+                    fonts.set_selected_value(&chosen, window, cx);
+                });
+            });
+        }));
     }
 }
 
@@ -96,7 +140,22 @@ impl Render for SettingsPanel {
                         &APPEARANCES,
                         theme::appearance(cx),
                         theme::choose_appearance,
-                    )),
+                    ))
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .child(div().font_semibold().child("Interface font"))
+                            .child(
+                                Select::new(&self.fonts)
+                                    .id("choose-font")
+                                    .accessibility_label("Interface font")
+                                    .placeholder(
+                                        // One that is not installed any more.
+                                        theme::font(cx).unwrap_or(SYSTEM_FONT.into()),
+                                    )
+                                    .search_placeholder("Search fonts"),
+                            ),
+                    ),
             )
     }
 }

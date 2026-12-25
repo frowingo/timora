@@ -40,6 +40,9 @@ use crate::{
 pub struct QueryTab {
     /// Never reused, so it identifies the tab after others are closed.
     number: usize,
+    /// What it is called while it has no file: a word and the lowest number that
+    /// was free.
+    pub(super) named: Option<(&'static str, usize)>,
     pub(super) editor: Entity<EditorState>,
     pub(super) document: Document,
     pub(super) output: Entity<Output>,
@@ -200,6 +203,7 @@ impl QueryTab {
         );
         let mut tab = Self {
             number,
+            named: None,
             editor,
             document: Document::new(),
             output,
@@ -259,8 +263,10 @@ impl QueryTab {
     }
 
     pub fn title(&self) -> SharedString {
-        let untitled = || format!("Query {}", self.number).into();
-        self.document.name().unwrap_or_else(untitled)
+        self.document.name().unwrap_or_else(|| match self.named {
+            Some((word, number)) => format!("{word} {number}").into(),
+            None => self.document.kind.untitled().into(),
+        })
     }
 
     pub fn has_file(&self) -> bool {
@@ -331,7 +337,10 @@ impl QueryTab {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.focus_handle(cx).focus(window, cx);
+        match &self.document.view {
+            Some(view) => view.focus_handle(cx).focus(window, cx),
+            None => self.editor.focus_handle(cx).focus(window, cx),
+        }
     }
 
     #[cfg(test)]
@@ -1108,6 +1117,9 @@ fn choice(
 
 impl Render for QueryTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(view) = &self.document.view {
+            return view.clone().into_any_element();
+        }
         let tab = cx.weak_entity();
         let editor = Editor::new(&self.editor)
             .aria_label(self.title())
@@ -1159,5 +1171,6 @@ impl Render for QueryTab {
             .children(self.render_changed(cx).filter(|_| is_query))
             .children(self.render_notice(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }

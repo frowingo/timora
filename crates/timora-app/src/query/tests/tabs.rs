@@ -110,7 +110,7 @@ fn tabs_come_back_after_quitting(cx: &mut TestAppContext) {
     run(&ui, "print a", cx);
     wait_for_status(&ui, "Completed · ", cx);
     ui.click("new-query", cx);
-    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "Query 4"]);
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "Query 2"]);
 }
 
 #[gpui_kit::test]
@@ -393,10 +393,12 @@ fn files_open_in_tabs_of_their_kind(cx: &mut TestAppContext) {
     let binary = file("a.txt", b"a\0b");
 
     open_files(&ui, &[&json, &sql, &csv, &binary], cx);
-    let (title, message) = ui.question(cx).expect("the failure");
-    assert_eq!(title, "Couldn’t open “a.txt”");
-    assert_eq!(message, "It is not a text file.");
-    ui.escape(cx);
+    ui.wait_until("what it is", cx, |window| {
+        let view = window.find("file-view");
+        view.label()
+            .is_some_and(|label| label.contains("neither text nor a picture"))
+    });
+    ui.with(cx, |window, cx| window.press("secondary-w", cx));
     // The empty tab made room.
     assert_eq!(titles(&ui, cx), ["a.json", "a.sql", "a.csv"]);
     assert_eq!(kind(&ui, cx), "Plain Text");
@@ -544,4 +546,121 @@ fn beautifying_json_keeps_its_data_and_can_be_undone(cx: &mut TestAppContext) {
     assert_eq!(text(&ui, cx), formatted);
     undo(&ui, cx);
     assert_eq!(text(&ui, cx), "SELECT 1\n  [1,2]");
+}
+
+/// Drops files on the window, as the system reports it.
+fn drop_files(ui: &Ui, paths: &[&Path], cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _};
+    let paths: Vec<_> = paths.iter().map(|path| path.to_path_buf()).collect();
+    let position = gpui_kit::point(gpui_kit::px(700.), gpui_kit::px(300.));
+    ui.with(cx, |window, cx| {
+        let entered = FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.into()),
+        };
+        window.dispatch_event(entered.to_platform_input(), cx);
+    });
+    ui.with(cx, |window, cx| {
+        window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_new_tab_gets_the_lowest_number_of_its_kind(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    ui.click("new-query", cx);
+    ui.click("new-query", cx);
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 2", "Query 3"]);
+    ui.click(("close-query", 2usize), cx);
+    ui.click("new-query", cx);
+    // The others keep their names.
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "Query 2"]);
+
+    write(&ui, "{\"a\": 1}", cx);
+    ui.wait(cx);
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "JSON 1"]);
+    ui.click("new-query", cx);
+    write(&ui, "[1]", cx);
+    ui.wait(cx);
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "JSON 1", "JSON 2"]);
+    ui.quit(cx);
+
+    let ui = setup.open(cx);
+    assert_eq!(titles(&ui, cx), ["Query 1", "Query 3", "JSON 1", "JSON 2"]);
+    for number in [1usize, 2] {
+        ui.click(("close-query", number), cx);
+    }
+    for number in [3usize, 4] {
+        ui.click(("close-query", number), cx);
+        ui.answer("Don’t Save", cx);
+    }
+    assert!(titles(&ui, cx).is_empty());
+    ui.quit(cx);
+    let ui = setup.open(cx);
+    ui.click("start-query", cx);
+    assert_eq!(titles(&ui, cx), ["Query 1"]);
+}
+
+#[gpui_kit::test]
+fn any_file_can_be_dropped_on_the_window(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    let ui = setup.open(cx);
+    let file = |name: &str, bytes: &[u8]| {
+        let path = setup.folder.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let json = file("a.json", b"{\"a\":1}");
+    let notes = file("notes", "ş".as_bytes());
+    let picture = setup.folder.path().join("a.jpg");
+    image::RgbImage::new(30, 20).save(&picture).unwrap();
+    let other = file("a.zip", b"PK\x03\x04\0\0");
+    let large = file("large.sql", &b"SELECT 1\n".repeat(1_300_000));
+
+    // Also while the start screen is shown.
+    drop_files(&ui, &[&json, &notes], cx);
+    assert_eq!(titles(&ui, cx), ["a.json", "notes"]);
+    assert_eq!(text(&ui, cx), "ş");
+
+    let shown = |ui: &Ui, start: &str, cx: &mut TestAppContext| {
+        ui.wait_until(start, cx, |window| {
+            let view = window.find("file-view");
+            view.label().is_some_and(|label| label.starts_with(start))
+        });
+    };
+    drop_files(&ui, &[&picture], cx);
+    shown(&ui, "Picture, 30 × 20 pixels, ", cx);
+    drop_files(&ui, &[&other], cx);
+    shown(&ui, "Timora can’t show this file. ", cx);
+    drop_files(&ui, &[&large], cx);
+    shown(&ui, "The first 10 MB of 11 MB.", cx);
+    let names = ["a.json", "notes", "a.jpg", "a.zip", "large.sql"];
+    assert_eq!(titles(&ui, cx), names);
+
+    // What cannot be edited is never written, and nothing is asked.
+    let before = fs::read(&large).unwrap();
+    ui.with(cx, |window, cx| window.input("x", cx));
+    save(&ui, cx);
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    assert_eq!(titles(&ui, cx), names);
+    assert_eq!(fs::read(&large).unwrap(), before);
+    ui.quit(cx);
+
+    let ui = setup.open(cx);
+    assert_eq!(titles(&ui, cx), names);
+    shown(&ui, "The first 10 MB of 11 MB.", cx);
+    // One that is open already is not opened again.
+    drop_files(&ui, &[&picture], cx);
+    assert_eq!(titles(&ui, cx), names);
+    shown(&ui, "Picture", cx);
+    ui.with(cx, |window, cx| window.press("secondary-w", cx));
+    assert_eq!(titles(&ui, cx), ["a.json", "notes", "a.zip", "large.sql"]);
+
+    // Without `see_drags` nothing can be dropped after a key was pressed.
+    drop_files(&ui, &[setup.folder.path()], cx);
+    let (title, text) = ui.question(cx).unwrap();
+    assert!(title.starts_with("Couldn’t open"), "{title}");
+    assert!(text.contains("It is a folder."), "{text}");
 }

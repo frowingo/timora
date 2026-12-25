@@ -61,6 +61,8 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] Search for tables and commands from the title bar
 - [x] Activity bar with the connections and the settings
 - [x] Settings: the theme, and light, dark or the same as the system
+- [x] The font of the interface, from those the system has
+- [x] Files of any type can be dropped on the window; pictures are shown
 - [ ] Files and History in the activity bar
 
 ## Phase 2: MongoDB and PostgreSQL
@@ -85,7 +87,9 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 - [ ] Tests for very large results, dropped connections and slow servers
 - [ ] Limit the size of a single value. Only the number of rows is limited today
-- [ ] macOS app bundle, with `docs/design/icons/app-icon-morpho.svg`
+- [ ] macOS app bundle, with `docs/design/icons/app-icon-morpho.svg`. Sign it with a
+  Developer ID: the keychain ties its permission to the signature, and every
+  `cargo run` after a change looks like another app, so it asks for the password again
 
 ## Later
 

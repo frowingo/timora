@@ -4,6 +4,7 @@ mod closing;
 mod document;
 mod export;
 mod export_all;
+mod file_view;
 mod highlight;
 mod json;
 mod json_view;
@@ -16,13 +17,15 @@ mod status;
 mod tab;
 mod text_file;
 
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    App, AppContext as _, AsyncWindowContext, Context, DispatchPhase, Entity, ExternalPaths,
+    FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, MouseMoveEvent,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
+    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, actions,
     assets::IconName,
+    canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::Alert,
@@ -42,7 +45,7 @@ use crate::{
     explorer::Browse,
 };
 
-use document::ReadFile;
+use document::{Opened, ReadFile};
 use export::Unfinished;
 use kept::{Keeper, Tabs};
 use status::RunStatus;
@@ -67,6 +70,30 @@ actions!(
     ]
 );
 
+/// Files can be dropped anywhere on the element with this group.
+pub const DROP_GROUP: &str = "drop-files";
+
+/// Lets files be dropped after typing. GPUI takes no element for hovered until
+/// the mouse moves again, and a drag from another program does not count.
+pub fn see_drags() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+                let unseen = cx.has_active_drag() && window.last_input_was_keyboard();
+                if unseen && phase == DispatchPhase::Capture {
+                    let event = event.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(event.to_platform_input(), cx);
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 /// Ending the app does not wait for exports.
 pub fn init(cx: &mut App) {
     cx.on_app_quit(|cx| {
@@ -83,13 +110,15 @@ pub struct QueryPane {
     connections: Entity<Connections>,
     tabs: Vec<OpenTab>,
     active: usize,
-    /// The highest number that a tab has had.
+    /// How many tabs there have been, for the number that identifies the next.
     opened: usize,
     keeper: Entity<Keeper>,
     /// Something about the kept tabs the user has to know.
     notice: Option<SharedString>,
     /// Reads the files that the user chose.
     opening: Option<Task<()>>,
+    /// Reads the files that were dropped on the window.
+    dropped: Option<Task<()>>,
     _keeper: Subscription,
     status: Entity<RunStatus>,
     start_focus: FocusHandle,
@@ -128,18 +157,14 @@ impl QueryPane {
             keeper,
             notice: restored.notice.map(SharedString::from),
             opening: None,
+            dropped: None,
             status: cx.new(|_| RunStatus::default()),
             start_focus: cx.focus_handle(),
             last_origin: Origin::default(),
         };
         let Tabs { tabs, active } = restored.tabs;
-        pane.opened = tabs.iter().map(|tab| tab.about.number).max().unwrap_or(0);
         for tab in tabs {
-            // Windows whose tabs come together can have used the same numbers.
-            let number = match pane.position(tab.about.number, cx) {
-                Some(_) => pane.next_number(),
-                None => tab.about.number,
-            };
+            let number = pane.next_number();
             let connections = pane.connections.clone();
             let view = cx.new(|cx| QueryTab::restore(tab, number, connections, window, cx));
             pane.add(view, cx);
@@ -156,12 +181,41 @@ impl QueryPane {
     fn add(&mut self, view: Entity<QueryTab>, cx: &mut Context<Self>) {
         self.tabs.push(OpenTab {
             _changes: cx.observe(&view, |this, _, cx| {
+                this.name_tabs(cx);
                 this.keep(cx);
                 this.follow_run(cx);
                 cx.notify();
             }),
             view,
         });
+        self.name_tabs(cx);
+    }
+
+    /// Gives every tab without a file the lowest number that is free for its
+    /// kind. A tab keeps its name while it has the same kind.
+    fn name_tabs(&self, cx: &mut Context<Self>) {
+        let mut taken = HashSet::new();
+        let mut unnamed = Vec::new();
+        for OpenTab { view, .. } in &self.tabs {
+            let tab = view.read(cx);
+            let word = (!tab.has_file()).then(|| tab.document.kind.untitled());
+            match (tab.named, word) {
+                (None, None) => {}
+                // Two windows whose tabs came together can have used the same.
+                (Some(named), Some(word)) if named.0 == word && taken.insert(named) => {}
+                (_, word) => unnamed.push((view, word)),
+            }
+        }
+        for (view, word) in unnamed {
+            let named = word.and_then(|word| {
+                let mut names = (1..).map(|number| (word, number));
+                names.find(|name| taken.insert(*name))
+            });
+            view.update(cx, |tab, cx| {
+                tab.named = named;
+                cx.notify();
+            });
+        }
     }
 
     /// Hands over the tabs as they are now, to be written soon.
@@ -259,55 +313,81 @@ impl QueryPane {
                 }
                 _ => return,
             };
-            let mut failed = Vec::new();
-            for path in paths {
-                let Ok(open) = this.read_with(cx, |this, cx| this.open_paths(cx)) else {
-                    return;
-                };
-                let read = cx.background_spawn({
-                    let path = path.clone();
-                    async move {
-                        let same = |other: &PathBuf| match fs::canonicalize(&path) {
-                            Ok(real) => fs::canonicalize(other).is_ok_and(|other| other == real),
-                            Err(_) => false,
-                        };
-                        match open.into_iter().find(|(_, other)| same(other)) {
-                            Some((number, _)) => Ok(Err(number)),
-                            None => ReadFile::read(path).map(Ok),
-                        }
-                    }
-                });
-                let read = read.await;
-                let shown = this.update_in(cx, |this, window, cx| match read {
-                    Ok(Ok(file)) => this.show_file(file, window, cx),
-                    Ok(Err(number)) => {
-                        if let Some(index) = this.position(number, cx) {
-                            this.activate(index, window, cx);
-                        }
-                    }
-                    Err(error) => {
-                        let name = path.file_name().unwrap_or(path.as_os_str());
-                        failed.push((name.to_string_lossy().into_owned(), error));
-                    }
-                });
-                if shown.is_err() {
-                    return;
-                }
-            }
-            let (title, text) = match failed.as_slice() {
-                [] => return,
-                [(name, error)] => (format!("Couldn’t open “{name}”"), error.clone()),
-                several => {
-                    let lines = several
-                        .iter()
-                        .map(|(name, error)| format!("“{name}”: {error}"));
-                    let lines: Vec<_> = lines.collect();
-                    let title = format!("Couldn’t open {} files", several.len());
-                    (title, lines.join(" "))
-                }
-            };
-            let _ = this.update_in(cx, |_, window, cx| say(window, cx, title, text));
+            Self::show_paths(&this, paths, cx).await;
         }));
+    }
+
+    /// Opens files that were dropped on the window, each in a tab.
+    pub fn open_dropped(
+        &mut self,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The answer to a question comes first.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let paths = files.paths().to_vec();
+        let before = self.dropped.take();
+        self.dropped = Some(cx.spawn_in(window, async move |this, cx| {
+            // More can come while the first are being read.
+            if let Some(before) = before {
+                before.await;
+            }
+            Self::show_paths(&this, paths, cx).await;
+        }));
+    }
+
+    async fn show_paths(this: &WeakEntity<Self>, paths: Vec<PathBuf>, cx: &mut AsyncWindowContext) {
+        let mut failed = Vec::new();
+        for path in paths {
+            let Ok(open) = this.read_with(cx, |this, cx| this.open_paths(cx)) else {
+                return;
+            };
+            let read = cx.background_spawn({
+                let path = path.clone();
+                async move {
+                    let same = |other: &PathBuf| match fs::canonicalize(&path) {
+                        Ok(real) => fs::canonicalize(other).is_ok_and(|other| other == real),
+                        Err(_) => false,
+                    };
+                    match open.into_iter().find(|(_, other)| same(other)) {
+                        Some((number, _)) => Ok(Err(number)),
+                        None => ReadFile::read(path).map(Ok),
+                    }
+                }
+            });
+            let read = read.await;
+            let shown = this.update_in(cx, |this, window, cx| match read {
+                Ok(Ok(file)) => this.show_file(file, window, cx),
+                Ok(Err(number)) => {
+                    if let Some(index) = this.position(number, cx) {
+                        this.activate(index, window, cx);
+                    }
+                }
+                Err(error) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    failed.push((name.to_string_lossy().into_owned(), error));
+                }
+            });
+            if shown.is_err() {
+                return;
+            }
+        }
+        let (title, text) = match failed.as_slice() {
+            [] => return,
+            [(name, error)] => (format!("Couldn’t open “{name}”"), error.clone()),
+            several => {
+                let lines = several
+                    .iter()
+                    .map(|(name, error)| format!("“{name}”: {error}"));
+                let lines: Vec<_> = lines.collect();
+                let title = format!("Couldn’t open {} files", several.len());
+                (title, lines.join(" "))
+            }
+        };
+        let _ = this.update_in(cx, |_, window, cx| say(window, cx, title, text));
     }
 
     fn open_paths(&self, cx: &App) -> Vec<(usize, PathBuf)> {
@@ -316,12 +396,15 @@ impl QueryPane {
             .collect()
     }
 
-    fn show_file(&mut self, file: ReadFile, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_file(&mut self, file: Opened, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.active().map(|tab| tab.read(cx));
         let replaced = before.filter(|tab| tab.is_untouched(cx));
         let replaced = replaced.map(QueryTab::number);
         self.open(window, cx);
-        self.update_active(cx, |tab, cx| tab.show_file(file, window, cx));
+        self.update_active(cx, |tab, cx| match file {
+            Opened::Text(file) => tab.show_file(file, window, cx),
+            Opened::Other(path, stamp) => tab.show_only(path, stamp, window, cx),
+        });
         if let Some(number) = replaced {
             self.close(number, window, cx);
         }
@@ -552,12 +635,19 @@ impl Render for QueryPane {
             Some(tab) => tab.clone().into_any_element(),
             None => self.render_start(window, cx).into_any_element(),
         };
+        // Shows that files can be dropped. It takes no clicks.
+        let target = div()
+            .absolute()
+            .inset_0()
+            .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.bg(cx.theme().drop_target));
         v_flex()
+            .relative()
             .size_full()
             .min_w_0()
             .children((!self.tabs.is_empty()).then(|| self.render_tabs(cx)))
             .children(self.render_notices(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .child(target)
     }
 }
 

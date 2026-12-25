@@ -47,4 +47,5 @@ rules above, but adds a large C library.
 
 **Changing the format.** Raise `VERSION` only if an older Timora would misread the
 list or lose something by writing it. The test `reads_the_first_format` keeps the
-first format readable.
+first format readable. 3 added files that are only shown: an older Timora would show
+them as empty texts, and saving one would destroy the file.

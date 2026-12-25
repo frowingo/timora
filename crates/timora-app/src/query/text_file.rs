@@ -16,7 +16,7 @@ use gpui_kit::component::Rope;
 use serde::{Deserialize, Serialize};
 
 /// The editor handles more, but not without pauses.
-const MAX_SIZE: u64 = 10 * 1024 * 1024;
+pub const MAX_SIZE: u64 = 10 * 1024 * 1024;
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 /// Tells whether another program has changed a file.
@@ -29,7 +29,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(file: &fs::Metadata) -> Self {
+    pub fn of(file: &fs::Metadata) -> Self {
         let modified = file.modified().ok();
         let since = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         Self {
@@ -56,25 +56,44 @@ pub enum Outside {
     Missing,
 }
 
-pub fn read(path: &Path) -> Result<Contents, String> {
+/// Why a file cannot be edited here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It could not be read at all.
+    Unreadable(String),
+    TooLarge,
+    /// Something else, or damaged, or in an unknown encoding.
+    NotText,
+}
+
+/// The first bytes of a file, up to the limit, and its size.
+pub fn start(path: &Path) -> Result<(Vec<u8>, u64), String> {
+    let (bytes, about) = read_up_to(path, MAX_SIZE)?;
+    Ok((bytes, about.len()))
+}
+
+fn read_up_to(path: &Path, limit: u64) -> Result<(Vec<u8>, fs::Metadata), String> {
     // Opening something else, such as a pipe, could wait for ever.
     let about = fs::metadata(path).map_err(text_of)?;
     if !about.is_file() {
-        return Err("It is not a file.".into());
+        return Err(match about.is_dir() {
+            true => "It is a folder.".into(),
+            false => "It is not a file.".into(),
+        });
     }
     let file = fs::File::open(path).map_err(text_of)?;
     let about = file.metadata().map_err(text_of)?;
     let mut bytes = Vec::new();
-    file.take(MAX_SIZE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(text_of)?;
+    file.take(limit).read_to_end(&mut bytes).map_err(text_of)?;
+    Ok((bytes, about))
+}
+
+pub fn read(path: &Path) -> Result<Contents, Refused> {
+    let (bytes, about) = read_up_to(path, MAX_SIZE + 1).map_err(Refused::Unreadable)?;
     if bytes.len() as u64 > MAX_SIZE {
-        let limit = MAX_SIZE / 1024 / 1024;
-        return Err(format!(
-            "It is too large. Timora opens files of up to {limit} MB."
-        ));
+        return Err(Refused::TooLarge);
     }
-    let (text, marked, encoding) = decode(bytes)?;
+    let (text, marked, encoding) = decode(bytes).ok_or(Refused::NotText)?;
     Ok(Contents {
         text,
         stamp: Stamp::of(&about),
@@ -83,35 +102,56 @@ pub fn read(path: &Path) -> Result<Contents, String> {
     })
 }
 
-fn decode(bytes: Vec<u8>) -> Result<(String, bool, Option<&'static str>), String> {
-    let binary = || String::from("It is not a text file.");
+/// The text at the start of a file, which can end within a character.
+pub fn text_of_start(mut bytes: Vec<u8>) -> Option<String> {
+    let wide = match Encoding::for_bom(&bytes) {
+        Some((encoding, _)) if encoding == encoding_rs::UTF_16LE => Some(1),
+        Some((encoding, _)) if encoding == encoding_rs::UTF_16BE => Some(0),
+        _ => None,
+    };
+    if let Some(high) = wide {
+        bytes.truncate(bytes.len() / 2 * 2);
+        // The first half of a character of four bytes.
+        let last = bytes.len().checked_sub(2).map(|last| bytes[last + high]);
+        if last.is_some_and(|byte| (0xd8..0xdc).contains(&byte)) {
+            bytes.truncate(bytes.len() - 2);
+        }
+    } else if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    decode(bytes).map(|(text, ..)| text)
+}
+
+/// The text, whether it was marked, and its encoding if that is not UTF-8.
+fn decode(bytes: Vec<u8>) -> Option<(String, bool, Option<&'static str>)> {
     if let Some((encoding, length)) = Encoding::for_bom(&bytes) {
         let text = encoding.decode_without_bom_handling_and_without_replacement(&bytes[length..]);
-        let text = text.ok_or("Its text is damaged.")?.into_owned();
+        let text = text?.into_owned();
         if text.contains('\0') {
-            return Err(binary());
+            return None;
         }
         let other = (encoding != encoding_rs::UTF_8).then(|| encoding.name());
-        return Ok((text, true, other));
+        return Some((text, true, other));
     }
     if bytes.contains(&0) {
-        return Err(binary());
+        return None;
     }
     let bytes = match String::from_utf8(bytes) {
-        Ok(text) => return Ok((text, false, None)),
+        Ok(text) => return Some((text, false, None)),
         Err(error) => error.into_bytes(),
     };
     let control = |byte: &u8| *byte < 0x20 && !b"\t\n\r\x0c\x1b".contains(byte);
     if bytes.iter().any(control) {
-        return Err(binary());
+        return None;
     }
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(&bytes, true);
     // Prefers a Turkish encoding when the text alone does not decide it.
     let encoding = detector.guess(Some(b"tr"), Utf8Detection::Deny);
     let text = encoding.decode_without_bom_handling_and_without_replacement(&bytes);
-    let text = text.ok_or("Its text encoding is unknown. Save it as UTF-8 in another program.")?;
-    Ok((text.into_owned(), false, Some(encoding.name())))
+    Some((text?.into_owned(), false, Some(encoding.name())))
 }
 
 pub fn compare(path: &Path, stamp: &Stamp) -> Outside {
@@ -166,7 +206,7 @@ fn text_of(error: io::Error) -> String {
 mod tests {
     use super::*;
 
-    fn read_bytes(bytes: &[u8]) -> Result<Contents, String> {
+    fn read_bytes(bytes: &[u8]) -> Result<Contents, Refused> {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
         fs::write(&path, bytes).unwrap();
@@ -201,17 +241,42 @@ mod tests {
     #[test]
     fn refuses_what_is_not_text() {
         let error = |bytes: &[u8]| read_bytes(bytes).unwrap_err();
-        assert!(error(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").contains("not a text file"));
-        assert!(error(b"abc\0def").contains("not a text file"));
-        assert!(error(b"\xff\xfea\0\0\0").contains("not a text file"));
-        assert!(error(b"\xff\x01\x02\x03").contains("not a text file"));
-        assert!(error(&vec![b'a'; MAX_SIZE as usize + 1]).contains("too large"));
+        assert_eq!(error(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), Refused::NotText);
+        assert_eq!(error(b"abc\0def"), Refused::NotText);
+        assert_eq!(error(b"\xff\xfea\0\0\0"), Refused::NotText);
+        assert_eq!(error(b"\xff\x01\x02\x03"), Refused::NotText);
+        assert_eq!(error(&vec![b'a'; MAX_SIZE as usize + 1]), Refused::TooLarge);
         assert!(read_bytes(&vec![b'a'; MAX_SIZE as usize]).is_ok());
 
         let folder = tempfile::tempdir().unwrap();
-        assert!(read(folder.path()).unwrap_err().contains("not a file"));
+        let unreadable = |text: &str| Refused::Unreadable(text.into());
+        assert_eq!(
+            read(folder.path()).unwrap_err(),
+            unreadable("It is a folder.")
+        );
         let missing = folder.path().join("missing");
-        assert!(read(&missing).unwrap_err().contains("does not exist"));
+        assert_eq!(
+            read(&missing).unwrap_err(),
+            unreadable("It does not exist.")
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_text_can_end_anywhere() {
+        let text = "aş😀";
+        for end in 0..=text.len() {
+            let start = text_of_start(text.as_bytes()[..end].to_vec()).unwrap();
+            assert!(text.starts_with(&start), "{end}: {start}");
+        }
+        let wide = std::iter::once(0xfeff).chain(text.encode_utf16());
+        let wide: Vec<u16> = wide.collect();
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let wide: Vec<u8> = wide.iter().flat_map(|unit| bytes(*unit)).collect();
+            for end in 2..=wide.len() {
+                let start = text_of_start(wide[..end].to_vec()).unwrap();
+                assert!(text.starts_with(&start), "{end}: {start}");
+            }
+        }
     }
 
     #[test]

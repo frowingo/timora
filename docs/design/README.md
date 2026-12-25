@@ -92,4 +92,4 @@ The app differs from the pictures in these points:
 - `Table | JSON` stands next to Export for documents.
 
 Not built yet, so leave each out until it works: Files and History.
-The settings hold the theme and whether it is light or dark.
+The settings hold the theme, whether it is light or dark, and the font.

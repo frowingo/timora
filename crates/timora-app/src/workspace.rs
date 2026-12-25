@@ -1,7 +1,7 @@
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, actions,
+    App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Root, Selectable as _, Sizable as _, TitleBar,
@@ -24,8 +24,8 @@ use crate::{
     explorer::{Browse, Explorer},
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, QueryPane, Restored, RunQuery,
-        SaveQuery, SaveQueryAs, TabFolder,
+        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, QueryPane, Restored,
+        RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
     },
     search,
     settings::SettingsPanel,
@@ -84,7 +84,7 @@ impl Workspace {
         });
         Self {
             connections,
-            settings: cx.new(SettingsPanel::new),
+            settings: cx.new(|cx| SettingsPanel::new(window, cx)),
             view: View::Connections,
             shows_sidebar: true,
             searching: None,
@@ -187,7 +187,11 @@ impl Workspace {
         // What had the focus may be gone.
         match view {
             View::Connections => self.queries.update(cx, |pane, cx| pane.focus(window, cx)),
-            View::Settings => self.settings.focus_handle(cx).focus(window, cx),
+            View::Settings => {
+                self.settings.focus_handle(cx).focus(window, cx);
+                self.settings
+                    .update(cx, |settings, cx| settings.list_fonts(window, cx));
+            }
         }
         cx.notify();
     }
@@ -476,6 +480,12 @@ impl Render for Workspace {
                 this.queries.update(cx, |pane, cx| pane.cancel_active(cx));
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
+            .child(see_drags())
+            .group(DROP_GROUP)
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.queries
+                    .update(cx, |pane, cx| pane.open_dropped(files, window, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.show(View::Settings, window, cx);
             }))

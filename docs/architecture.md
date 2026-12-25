@@ -207,7 +207,8 @@ activity bar, the sidebar and the status bar; the rest belongs to `QueryPane`.
   settings (`settings.rs`). Another view needs a variant and a button there.
 - The theme, and whether it is light, dark or follows the system, is chosen in the
   settings, the View menu or the search. `ThemeChoice` holds it and writes it to
-  `settings.json`, next to `connections.json`. A file that cannot be read means Morpho
+  `settings.json`, next to `connections.json`, with the font of the interface. The
+  editor and the results keep the monospaced font of the theme. A file that cannot be read means Morpho
   in the mode of the system.
 - `search.rs` finds tables and commands. It asks no server: tables come from the lists
   the explorer has loaded, so those of a database nobody expanded are missing, which
@@ -305,6 +306,14 @@ is kept of it.
 - A file is written only when the user saves. It is replaced in one step, as UTF-8
   and with its line endings. If it was changed or removed since it was read or
   written, saving asks first.
+- A tab without a file is called Query, JSON or Text after its kind, with the lowest
+  number that is free (`QueryPane::name_tabs`). That is only a name: `QueryTab::number`
+  identifies the tab and is never used again.
+- Files come from the dialog or are dropped anywhere on the window. GPUI ignores a drop
+  after a key was pressed; `query::see_drags` works around that.
+- A file that is not text, or is larger than the limit in `query/text_file.rs`, opens in
+  a `FileView` (`query/file_view.rs`) in place of the editor: a picture, the start of
+  the text, or what it is. It is never written, and only its path is kept.
 - Closing a tab asks only if text would be lost (`query/closing.rs`): it has text and
   no file, or changes that are not in its file.
 - A tab is SQL, MongoDB, JSON or plain text (`query/kind.rs`). A query always has the

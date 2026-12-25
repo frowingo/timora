@@ -15,6 +15,8 @@ publish = false
 
 # Pinned on purpose: GPUI Kit moves fast. See docs/decisions/0001-gpui-kit.md.
 gpui-kit = "=1.1.0"
+# The same as GPUI uses, with its formats.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 
 # Pinned on purpose: the driver depends on details of this version. See
 # docs/decisions/0003-sql-server-messages.md and 0005. It uses rustls because,
