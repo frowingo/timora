@@ -18,6 +18,7 @@ use crate::{
 mod edit;
 mod mongo;
 mod past;
+mod postgres;
 mod tabs;
 
 /// Titles of the open tabs, with the active one in brackets.

@@ -106,6 +106,12 @@ and never inside a string, a quoted name or a comment.
 `INSERT`, `UPDATE`, `DELETE` and `MERGE` add a message such as `5 rows inserted`,
 also inside a procedure or a trigger. `SET NOCOUNT ON` turns that off.
 
+### Scripts for PostgreSQL
+
+`postgres/statements.rs` splits the text at `;`, but not inside text, names, comments,
+`$$ … $$`, brackets or a `BEGIN ATOMIC` body. Each statement is sent alone and the first
+error ends the script. See [decision 21](decisions/0021-postgresql.md).
+
 ### Queries for MongoDB
 
 `mongo/shell.rs` reads shell syntax such as `db.users.find({})`, and `mongo.rs` runs it.
@@ -143,7 +149,7 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
 
 ### Server names and connection strings
 
-`sql_server/address.rs` and `mongo/address.rs` read both. The text itself says which
+`sql_server/address.rs`, `mongo/address.rs` and `postgres/address.rs` read both. The text itself says which
 database it is for, so pasting also chooses the kind of a new connection.
 
 - For SQL Server, the Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
@@ -160,6 +166,7 @@ database it is for, so pasting also chooses the kind of a new connection.
   counts as missing.
 - For MongoDB, several servers of a replica set stand in the Server field with commas
   between them. An address that is typed is read at Test or Save, not before its end.
+- For PostgreSQL it can be `postgresql://…`, `host=… dbname=…` or `Host=…;Database=…`.
 
 ### Connecting to SQL Server
 
@@ -179,6 +186,12 @@ driver finds servers in the background and keeps trying, so the module watches w
 each server answers and ends early when all of them fail. Errors name the cause and
 what to do, for example that Atlas does not allow this address. See
 [decision 13](decisions/0013-mongodb.md).
+
+### Connecting to PostgreSQL
+
+`postgres/connect.rs` does it, within 15 seconds. A server without encryption is refused
+before anything about the user is sent, unless it is on this machine or "Trust server
+certificate" is on. See [decision 21](decisions/0021-postgresql.md).
 
 ### Editing a connection that is open
 
@@ -299,7 +312,8 @@ run in the status bar of the window.
   in the explorer, a lost connection is noticed at the next request.
 - Open tabs are kept on disk and come back at the next start, without connecting
   or reading a password. See "Tabs and files" below.
-- Colours for SQL and shell syntax come from the driver, see
+- Colours for SQL and shell syntax come from the driver of the tab's connection, or without
+  one from the first driver with that language, see
   [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.

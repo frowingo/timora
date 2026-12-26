@@ -15,7 +15,7 @@ window there, see [below](#without-a-display).
 
 ## Tests with real servers
 
-`cargo test -p timora-drivers` starts SQL Server 2022 and MongoDB 8 in containers and
+`cargo test -p timora-drivers` starts SQL Server 2022, MongoDB 8 and PostgreSQL 18 in containers and
 removes them at the end. `timora-app` does the same for its tests of the connection form,
 the explorer and queries. The first run downloads the image. Each run has its
 own container, port and random password, so runs do not disturb each other.

@@ -20,6 +20,7 @@ use gpui_kit::{
     },
     prelude::FluentBuilder as _,
 };
+use timora_core::DatabaseKind;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -45,6 +46,9 @@ pub(super) struct Document {
     /// Stays the same across restarts.
     pub id: Uuid,
     pub kind: Kind,
+    /// The database whose colours the editor has. `None` for those that a text has
+    /// without a connection.
+    pub colours_of: Option<DatabaseKind>,
     decided: Decided,
     file: Option<OpenFile>,
     /// Takes the place of the editor for a file that cannot be edited.
@@ -113,6 +117,7 @@ impl Document {
         Self {
             id: Uuid::new_v4(),
             kind: Kind::default(),
+            colours_of: None,
             decided: Decided::default(),
             file: None,
             view: None,
@@ -380,14 +385,17 @@ impl QueryTab {
             true => self.query_kind(),
             false => kind,
         };
-        if self.document.kind == kind {
+        let target = self.target.as_ref().filter(|_| kind.is_query());
+        let database = target.map(|target| target.connection.kind);
+        if self.document.kind == kind && self.document.colours_of == database {
             return;
         }
         self.document.kind = kind;
+        self.document.colours_of = database;
         let connections = self.connections.read(cx);
         let highlighter = kind
             .language()
-            .and_then(|language| connections.highlighter(language));
+            .and_then(|language| connections.highlighter(database, language));
         self.editor.update(cx, |editor, cx| {
             editor.set_highlighter_factory(highlight::factory(kind, highlighter), cx);
         });
