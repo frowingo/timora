@@ -5,6 +5,8 @@ use std::fmt;
 pub enum ErrorKind {
     /// The server could not be reached, or refused the connection.
     Connect,
+    /// The file of the database could not be opened, or is something else.
+    File,
     /// The server's certificate could not be verified, and the connection does
     /// not accept that.
     Certificate,

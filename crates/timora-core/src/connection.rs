@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 /// just before connecting and must not be stored anywhere else.
 #[derive(Clone, Debug)]
 pub struct ConnectionOptions {
+    /// The path, for a database that is a file.
     pub host: String,
+    /// 0 for a database that is a file.
     pub port: u16,
     /// The database to start in, or `None` for the server's default.
     pub database: Option<String>,

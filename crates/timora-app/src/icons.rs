@@ -11,7 +11,8 @@ pub fn connection(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::SqlServer => icon(include_bytes!("../icons/sql-server.svg")),
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/mongodb.svg")),
-        DatabaseKind::PostgreSql | DatabaseKind::MySql | DatabaseKind::Sqlite => database(),
+        DatabaseKind::Sqlite => icon(include_bytes!("../icons/sqlite.svg")),
+        DatabaseKind::PostgreSql | DatabaseKind::MySql => database(),
     }
 }
 

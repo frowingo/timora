@@ -34,6 +34,7 @@ csv.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 mongodb.workspace = true
 percent-encoding.workspace = true
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 tokio-util.workspace = true
 

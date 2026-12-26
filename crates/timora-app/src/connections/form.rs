@@ -1,11 +1,11 @@
 //! The dialog for adding and editing a connection.
 
-use std::cell::Cell;
+use std::{cell::Cell, path::Path};
 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -85,6 +85,8 @@ struct ConnectionForm {
     database: Entity<InputState>,
     name: Entity<InputState>,
     trust_server_certificate: bool,
+    /// The dialog in which a file is chosen.
+    choosing: Option<Task<()>>,
     /// Only for MongoDB, as the next two.
     options: Entity<InputState>,
     srv: bool,
@@ -137,7 +139,13 @@ struct FieldErrors {
 
 /// What a password is asked for, and which kinds can do without.
 fn needs_user(kind: DatabaseKind) -> bool {
-    kind != DatabaseKind::MongoDb
+    kind != DatabaseKind::MongoDb && !kind.is_file()
+}
+
+/// The name of a connection that the user gives none.
+fn default_name(kind: DatabaseKind, host: &str) -> String {
+    let file = Path::new(host).file_name().filter(|_| kind.is_file());
+    file.map_or_else(|| host.into(), |name| name.to_string_lossy().into_owned())
 }
 
 impl ConnectionForm {
@@ -179,7 +187,7 @@ impl ConnectionForm {
             "replicaSet=rs0&authSource=admin",
         );
         // A name that only repeats the server follows it.
-        let own_name = of_saved.filter(|saved| saved.name != saved.host);
+        let own_name = of_saved.filter(|saved| saved.name != default_name(kind, &saved.host));
         let name = input(own_name.map(|saved| &*saved.name), "Same as server");
         // The saved password is never read to fill the form.
         let unchanged = if saved.is_some() { "Unchanged" } else { "" };
@@ -229,6 +237,7 @@ impl ConnectionForm {
             trust_server_certificate: saved
                 .as_ref()
                 .is_some_and(|saved| saved.trust_server_certificate),
+            choosing: None,
             options,
             srv: saved.as_ref().is_some_and(|saved| saved.mongodb.srv),
             tls: saved.as_ref().is_some_and(|saved| saved.mongodb.tls),
@@ -261,7 +270,16 @@ impl ConnectionForm {
             DatabaseKind::MongoDb => ("No sign-in", "None"),
             _ => ("", "Server default"),
         };
-        for (input, placeholder) in [(&self.user, user), (&self.database, database)] {
+        let (host, name) = match kind.is_file() {
+            true => ("The whole path, or ~/…", "Same as file"),
+            false => ("localhost", "Same as server"),
+        };
+        for (input, placeholder) in [
+            (&self.host, host),
+            (&self.user, user),
+            (&self.database, database),
+            (&self.name, name),
+        ] {
             input.update(cx, |input, cx| {
                 input.set_placeholder(placeholder, window, cx);
             });
@@ -285,6 +303,35 @@ impl ConnectionForm {
         }
         self.pasted = None;
         self.forget_test(cx);
+    }
+
+    /// Lets the user choose the file of the database.
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        self.choosing = Some(cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.first() {
+                        let path = path.to_string_lossy().into_owned();
+                        this.host
+                            .update(cx, |host, cx| host.set_value(path, window, cx));
+                        this.forget_test(cx);
+                    }
+                }
+                Ok(Err(error)) => window.push_notification(
+                    Notification::error(format!("{error}.")).title("Couldn’t show the open dialog"),
+                    cx,
+                ),
+                // Closed without a choice.
+                _ => {}
+            });
+        }));
     }
 
     /// Fills the fields from a connection string and keeps nothing else of it.
@@ -346,9 +393,16 @@ impl ConnectionForm {
     }
 
     fn entry(&self, cx: &Context<Self>) -> Result<Entry, FieldErrors> {
+        let is_file = self.kind.is_file();
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        // What was typed before a file was chosen as the kind is no longer shown.
+        let text_of_server = |input| match is_file {
+            true => String::new(),
+            false => text(input),
+        };
         let typed = text(&self.host);
         let (host, port_of_host) = match typed.is_empty() {
+            true if is_file => (Err("Choose a file."), None),
             true => (Err("Enter a server."), None),
             false => match self.connections.read(cx).server(self.kind, &typed) {
                 Ok((host, port)) => (Ok(host), port),
@@ -359,9 +413,13 @@ impl ConnectionForm {
             let port = text(&self.port).parse::<u16>().ok();
             port.filter(|port| *port > 0)
         });
-        let user = text(&self.user);
+        let port = if is_file { Some(0) } else { port };
+        let user = text_of_server(&self.user);
         // Spaces can be part of a password.
-        let password = self.password.read(cx).value();
+        let password = match is_file {
+            true => SharedString::default(),
+            false => self.password.read(cx).value(),
+        };
         let keeps_password = self
             .saved
             .as_ref()
@@ -419,13 +477,14 @@ impl ConnectionForm {
                     .map_or_else(ConnectionId::new, |saved| saved.id),
                 name: Some(text(&self.name))
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| host.clone()),
+                    .unwrap_or_else(|| default_name(self.kind, &host)),
                 kind: self.kind,
                 host,
                 port,
-                database: Some(text(&self.database)).filter(|database| !database.is_empty()),
+                database: Some(text_of_server(&self.database))
+                    .filter(|database| !database.is_empty()),
                 user,
-                trust_server_certificate: self.trust_server_certificate,
+                trust_server_certificate: self.trust_server_certificate && !is_file,
                 mongodb,
             },
             password: (!password.is_empty()).then(|| SecretString::from(password.to_string())),
@@ -449,7 +508,11 @@ impl ConnectionForm {
         let entry = self.entry(cx).ok()?;
         // Shows what `tcp:host,port` was understood as.
         let SavedConnection { host, port, .. } = &entry.connection;
-        for (input, value) in [(&self.host, host), (&self.port, &port.to_string())] {
+        let port = match self.kind.is_file() {
+            true => String::new(),
+            false => port.to_string(),
+        };
+        for (input, value) in [(&self.host, host), (&self.port, &port)] {
             if input.read(cx).value() != value.as_str() {
                 input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
             }
@@ -552,6 +615,28 @@ impl ConnectionForm {
             .as_ref()
             .is_some_and(SavedConnection::has_password);
         let is_mongodb = self.kind == DatabaseKind::MongoDb;
+        if self.kind.is_file() {
+            let path = Input::new(&self.host)
+                .id("connection-host")
+                .aria_label("File");
+            let choose = Button::new("choose-file")
+                .outline()
+                .label("Choose…")
+                .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx)));
+            return Form::new()
+                .child(
+                    Field::new()
+                        .label("File")
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(path))
+                                .child(choose),
+                        )
+                        .when_some(errors.host, |field, error| field.error(error)),
+                )
+                .child(field("Name", "connection-name", &self.name));
+        }
         let password = Input::new(&self.password)
             .id("connection-password")
             .aria_label("Password")
