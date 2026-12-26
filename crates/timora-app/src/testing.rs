@@ -28,7 +28,7 @@ use timora_core::{
     Folder, FolderParent, QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest,
     Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
 };
-use timora_drivers::{MongoDb, SqlServer, Sqlite};
+use timora_drivers::{MongoDb, MySql, SqlServer, Sqlite};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -68,7 +68,12 @@ impl Setup {
 
     pub fn connections(&self, cx: &mut TestAppContext) -> Entity<Connections> {
         self.connections_with(
-            vec![self.driver.clone(), Arc::new(MongoDb), Arc::new(Sqlite)],
+            vec![
+                self.driver.clone(),
+                Arc::new(MongoDb),
+                Arc::new(Sqlite),
+                Arc::new(MySql),
+            ],
             cx,
         )
     }

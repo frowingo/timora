@@ -13,7 +13,7 @@ pub fn connection(kind: DatabaseKind) -> Icon {
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/mongodb.svg")),
         DatabaseKind::PostgreSql => icon(include_bytes!("../icons/postgresql.svg")),
         DatabaseKind::Sqlite => icon(include_bytes!("../icons/sqlite.svg")),
-        DatabaseKind::MySql => database(),
+        DatabaseKind::MySql => icon(include_bytes!("../icons/mysql.svg")),
     }
 }
 

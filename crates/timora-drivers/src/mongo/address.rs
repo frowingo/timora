@@ -1,7 +1,9 @@
 //! Server names, connection strings and the options in them.
 
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use timora_core::{ConnectionOptions, ConnectionString, MongoDbSettings};
+
+use crate::address::{decoded, host_and_port, is_placeholder, pairs};
 
 const PLAIN: &str = "mongodb://";
 const SRV: &str = "mongodb+srv://";
@@ -14,7 +16,7 @@ pub(super) fn server(text: &str) -> Result<(String, Option<u16>), &'static str> 
     if text.contains(['/', '@', '?', '=', ';', ' ']) {
         return Err("This is not the name of a server.");
     }
-    let servers: Result<Vec<_>, _> = text.split(',').map(one_server).collect();
+    let servers: Result<Vec<_>, _> = text.split(',').map(host_and_port).collect();
     match servers?.as_slice() {
         [(host, port)] => Ok((host.clone(), *port)),
         servers => {
@@ -25,26 +27,6 @@ pub(super) fn server(text: &str) -> Result<(String, Option<u16>), &'static str> 
             Ok((servers.collect::<Vec<_>>().join(","), None))
         }
     }
-}
-
-fn one_server(text: &str) -> Result<(String, Option<u16>), &'static str> {
-    // An IPv6 address has colons of its own, so it needs brackets for a port.
-    let (host, port) = match text.rfind(':') {
-        Some(_) if !text.starts_with('[') && text.matches(':').count() > 1 => {
-            return Ok((format!("[{text}]"), None));
-        }
-        Some(colon) if !text.ends_with(']') => (&text[..colon], Some(&text[colon + 1..])),
-        _ => (text, None),
-    };
-    if host.is_empty() {
-        return Err("Enter a server.");
-    }
-    let port = match port.map(str::parse::<u16>) {
-        Some(Ok(port)) if port > 0 => Some(port),
-        Some(_) => return Err("The part after the colon is not a port from 1 to 65535."),
-        None => None,
-    };
-    Ok((host.to_owned(), port))
 }
 
 /// Reads a connection string. `None` if the text is something else.
@@ -133,32 +115,6 @@ fn read(text: &str, srv: bool) -> Result<ConnectionString, String> {
         mongodb: settings,
         notes,
     })
-}
-
-/// What Atlas writes in the place of a password, such as `<db_password>`.
-fn is_placeholder(text: &str) -> bool {
-    let stars = !text.is_empty() && text.chars().all(|character| character == '*');
-    text.is_empty() || stars || text.starts_with('<') && text.ends_with('>')
-}
-
-fn decoded(text: &str) -> Result<String, String> {
-    let error = "The address has a % that is not part of a code. Write it as %25.";
-    // The decoder leaves a wrong code as it is.
-    let valid = text.split('%').skip(1).all(|code| {
-        let code = code.as_bytes().get(..2);
-        code.is_some_and(|code| code.iter().all(u8::is_ascii_hexdigit))
-    });
-    match percent_decode_str(text).decode_utf8() {
-        Ok(text) if valid => Ok(text.into_owned()),
-        _ => Err(error.into()),
-    }
-}
-
-fn pairs(options: &str) -> impl Iterator<Item = (&str, &str)> {
-    let options = options.split('&').map(str::trim);
-    options
-        .filter(|option| !option.is_empty())
-        .map(|option| option.split_once('=').unwrap_or((option, "")))
 }
 
 /// What Timora does with an option.

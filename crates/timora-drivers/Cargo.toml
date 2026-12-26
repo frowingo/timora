@@ -13,6 +13,7 @@ base64.workspace = true
 bson.workspace = true
 futures-util.workspace = true
 mongodb.workspace = true
+mysql_async.workspace = true
 percent-encoding.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
