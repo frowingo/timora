@@ -5,6 +5,8 @@
 
 mod mongo;
 mod sql_server;
+mod sqlite;
 
 pub use mongo::MongoDb;
 pub use sql_server::SqlServer;
+pub use sqlite::Sqlite;

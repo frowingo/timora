@@ -14,17 +14,19 @@ bson.workspace = true
 futures-util.workspace = true
 mongodb.workspace = true
 percent-encoding.workspace = true
+rusqlite.workspace = true
 secrecy.workspace = true
 serde_json.workspace = true
 tiberius.workspace = true
 timora-core.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
 tracing.workspace = true
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

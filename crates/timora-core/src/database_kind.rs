@@ -45,6 +45,11 @@ impl DatabaseKind {
             Self::Sqlite => None,
         }
     }
+
+    /// A database is a file, so there is no server, no port and no sign-in.
+    pub fn is_file(self) -> bool {
+        self.default_port().is_none()
+    }
 }
 
 impl fmt::Display for DatabaseKind {
