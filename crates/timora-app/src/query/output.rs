@@ -58,6 +58,8 @@ pub struct Output {
     /// Rows of all results.
     rows: usize,
     row_limit: Option<usize>,
+    /// The rows end there because they are too large, not because they are too many.
+    is_too_large: bool,
     /// Updates the time while a query runs.
     clock: Task<()>,
     cell_menu: Option<CellMenu>,
@@ -86,6 +88,8 @@ pub struct ResultToExport {
     /// The rows that are loaded.
     pub part: Part,
     pub kind: FileKind,
+    /// Only the start of some values is loaded.
+    pub is_cut: bool,
     /// A suggestion.
     name: String,
 }
@@ -99,6 +103,11 @@ impl EventEmitter<ExportAll> for Output {}
 pub struct ShowJson(pub Result<String, SharedString>);
 
 impl EventEmitter<ShowJson> for Output {}
+
+/// Something to know about what the user just did.
+pub struct Hint(pub SharedString);
+
+impl EventEmitter<Hint> for Output {}
 
 /// `None` if the user cancelled.
 pub type ExportEnd = Result<Option<Saved>, String>;
@@ -177,6 +186,7 @@ impl Output {
             status: Status::Idle,
             rows: 0,
             row_limit: None,
+            is_too_large: false,
             clock: Task::ready(()),
             cell_menu: None,
             export: Export::default(),
@@ -246,11 +256,12 @@ impl Output {
                 "Only the first {} results are shown.",
                 count(RESULT_LIMIT)
             )),
-            QueryEvent::RowLimitReached(limit) => {
+            QueryEvent::RowLimitReached(limit) | QueryEvent::SizeLimitReached(limit) => {
                 self.row_limit = Some(limit);
+                self.is_too_large = matches!(event, QueryEvent::SizeLimitReached(_));
                 self.note(format!(
                     "{} Any results after them are left out.",
-                    limit_text(self.items(cx), limit)
+                    self.limit_text(limit, cx)
                 ));
             }
         }
@@ -442,7 +453,13 @@ impl Output {
         column: usize,
         cx: &mut Context<Self>,
     ) {
-        let part = table.read(cx).delegate().json_part(row, column);
+        let table = table.read(cx).delegate();
+        if table.is_cut(row, column) {
+            let why = "This value is too long to open. Export the result to get all of it.";
+            cx.emit(ShowJson(Err(why.into())));
+            return;
+        }
+        let part = table.json_part(row, column);
         // Values can be megabytes long.
         let text = cx.background_spawn(async move { part.json_of_cell() });
         cx.spawn(async move |this, cx| {
@@ -478,10 +495,16 @@ impl Output {
             return;
         }
         // Values can be megabytes long.
-        let text = cx.background_spawn(async move { text(&part) });
-        cx.spawn(async move |_, cx| {
-            let text = text.await;
+        let text = cx.background_spawn(async move { (text(&part), part.is_cut()) });
+        cx.spawn(async move |this, cx| {
+            let (text, is_cut) = text.await;
             cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            if is_cut {
+                let hint = "Values that are too long are not loaded completely, so only their \
+                            start was copied. Export the result to get all of them.";
+                // Fails only when the tab was closed.
+                let _ = this.update(cx, |_, cx| cx.emit(Hint(hint.into())));
+            }
         })
         .detach();
     }
@@ -495,16 +518,18 @@ impl Output {
             1 => "Result".into(),
             _ => format!("Result {}", index + 1),
         };
+        let table = table.read(cx).delegate();
         let what = ResultToExport {
             index,
-            part: table.read(cx).delegate().part(None, None),
+            part: table.part(None, None),
             kind,
+            is_cut: table.cut_values() > 0,
             name: format!("{name}.{}", kind.extension()),
         };
         // Only the last result can be incomplete.
         let last = index + 1 == self.results.len();
         match self.status {
-            _ if last && self.row_limit.is_some() => cx.emit(ExportAll(what)),
+            _ if what.is_cut || last && self.row_limit.is_some() => cx.emit(ExportAll(what)),
             Status::Ended { how, .. } if last && how != COMPLETED => {
                 let why = "The query did not finish, so rows may be missing.";
                 self.confirm(what, why.into(), window, cx);
@@ -881,10 +906,18 @@ impl Output {
         Some(parts.into_iter().flatten().collect())
     }
 
+    fn limit_text(&self, limit: usize, cx: &App) -> String {
+        let shown = format!("Only the first {} are shown", self.items(cx).count(limit));
+        match self.is_too_large {
+            true => format!("{shown}, because they take a lot of memory."),
+            false => format!("{shown}."),
+        }
+    }
+
     /// What of the result is not shown.
     fn render_limit(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let limit = self.row_limit.map(|limit| {
-            let text = limit_text(self.items(cx), limit);
+            let text = self.limit_text(limit, cx);
             // The driver reads on, so that the statements that follow still run.
             match self.status {
                 Status::Running { .. } => format!("{text} The query is still running."),
@@ -892,17 +925,24 @@ impl Output {
             }
         });
         // The table has room for the fields that come first.
-        let left_out = self
-            .shown_result()
-            .is_some_and(|(_, table)| table.read(cx).delegate().leaves_out_fields());
-        let limit = match left_out && !self.as_json {
-            true => Some(format!(
-                "{} Only the first {FIELD_LIMIT} fields have a column. JSON shows all.",
-                limit.unwrap_or_default()
+        let shown = self.shown_result();
+        let shown = shown.map(|(_, table)| table.read(cx).delegate());
+        let left_out = shown.is_some_and(ResultTable::leaves_out_fields) && !self.as_json;
+        let left_out = left_out
+            .then(|| format!("Only the first {FIELD_LIMIT} fields have a column. JSON shows all."));
+        let cut = match shown.map_or(0, ResultTable::cut_values) {
+            0 => None,
+            1 => Some("Only the start of 1 long value is loaded. An export has all of it.".into()),
+            values => Some(format!(
+                "Only the start of {} long values is loaded. An export has all of them.",
+                count(values)
             )),
-            false => limit,
         };
-        let limit = SharedString::from(limit?.trim().to_owned());
+        let parts: Vec<_> = [limit, left_out, cut].into_iter().flatten().collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let limit = SharedString::from(parts.join(" "));
         Some(
             h_flex()
                 .id("result-limit")
@@ -985,10 +1025,6 @@ pub fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
         line.unwrap_or_default()
     )
     .into()
-}
-
-fn limit_text(items: Items, limit: usize) -> String {
-    format!("Only the first {} are shown.", items.count(limit))
 }
 
 fn count(number: usize) -> String {

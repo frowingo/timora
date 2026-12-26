@@ -327,3 +327,24 @@ fn rows_without_a_key_are_read_only(cx: &mut TestAppContext) {
     ui.click("add-row", cx);
     assert!(ui.has("cell-input", cx));
 }
+
+/// Writing its start back would lose the rest.
+#[gpui_kit::test]
+fn a_value_that_was_cut_cannot_be_changed_or_copied(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup_table(cx);
+    if let Some(rows) = &mut setup.driver.state().rows {
+        rows.rows[0][1] = Some(Value::Cut {
+            start: Box::new(Value::Text("x".repeat(2 * 1024 * 1024))),
+            size: 1 << 30,
+        });
+    }
+    choose(&ui, &saved, "Edit Data", cx);
+    wait_for_label(&ui, "rows-summary", "2 rows", cx);
+
+    click_cell(&ui, 0, 1, cx);
+    ui.answer("OK", cx);
+    press(&ui, "secondary-c", cx);
+    ui.answer("OK", cx);
+    assert!(cx.read_from_clipboard().is_none());
+    assert_eq!(setup.driver.state().saves.len(), 0);
+}

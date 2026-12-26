@@ -102,6 +102,16 @@ impl Connection for FakeConnection {
                 }
                 Ok(())
             }
+            // Rows of one value, with this many bytes each.
+            Some(("large", size)) => {
+                output.start_table(vec![column()]).await?;
+                while !output.row_limit_reached() {
+                    let text = "x".repeat(size.parse().unwrap());
+                    output.row(vec![Value::Text(text)]).await?;
+                    self.produced.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            }
             Some(("use", name)) => {
                 self.database = name.into();
                 Ok(())
@@ -233,6 +243,34 @@ async fn a_result_of_exactly_the_limit_is_complete() {
     let (output, _) = finish(&mut events, &request).await;
 
     assert!(!output.contains(&QueryEvent::RowLimitReached(1_000)));
+}
+
+/// The number of rows says little about how much memory they take.
+#[tokio::test]
+async fn rows_stop_at_the_size_limit_and_large_ones_come_in_small_batches() {
+    let runtime = DriverRuntime::new().unwrap();
+    let (session, mut events) = open(&runtime, FakeDriver::default()).await;
+
+    let mut query = QueryRequest::new("large 1000000");
+    query.size_limit = 20_500_000;
+    let request = session.run_query(query);
+    let (output, _) = finish(&mut events, &request).await;
+
+    let batches = output.iter().filter_map(|event| match event {
+        QueryEvent::Rows(rows) => Some(rows.len()),
+        _ => None,
+    });
+    let batches: Vec<_> = batches.collect();
+    assert_eq!(batches.iter().sum::<usize>(), 20);
+    assert!(batches.iter().all(|rows| *rows <= 5), "{batches:?}");
+    assert_eq!(output.last(), Some(&QueryEvent::SizeLimitReached(20)));
+
+    // One row alone is always shown.
+    let mut query = QueryRequest::new("large 1000");
+    query.size_limit = 1;
+    let request = session.run_query(query);
+    let (output, _) = finish(&mut events, &request).await;
+    assert_eq!(output.last(), Some(&QueryEvent::SizeLimitReached(1)));
 }
 
 #[tokio::test]

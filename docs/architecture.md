@@ -22,6 +22,8 @@ This is the reason Timora exists. The code is in `timora-core/src/bridge.rs`.
 - Rows arrive in batches over a bounded channel, so a fast server cannot fill
   memory while the UI is busy. A driver waits while the channel is full.
 - Each query has a row limit (default 1,000). The UI says when it was reached.
+- One value is loaded up to 10 MB, and all rows of a query up to 256 MB. See
+  [Size limits](#size-limits).
 - Every running query can be cancelled, and cancelling reaches the server.
 - Every request carries an identity. A late answer for a closed tab or an older
   request is dropped.
@@ -88,6 +90,37 @@ driver closes the cursor at the limit.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
+
+### Size limits
+
+The number of rows says nothing about memory: one value can have 2 GB. See
+[decision 19](decisions/0019-size-limits.md).
+
+- `QueryRequest::value_limit`: a longer value arrives as `Value::Cut`, with its start
+  and its whole size. The SQL Server driver never holds the rest in memory. A document
+  of MongoDB has at most 16 MB, so nothing in it is cut.
+- `QueryRequest::size_limit`: `QueryOutput` adds up what the rows take in memory. Past it
+  the result ends as at the row limit, with `SizeLimitReached`.
+- A batch is sent after 4 MB even if it is not full.
+- An export has no limits (`QueryRequest::complete`), because its rows go to the disk. It
+  still holds each value whole, one batch at a time.
+- Rows to edit are never cut short: if they are too large together, loading them is an
+  error. A value above 2 MB is cut, and can be neither changed nor copied there.
+- Whatever handles a `Value` must not pass on the start of a cut one as if it were whole.
+- Drawing a cell must not depend on the size of its value or its document.
+  `ResultTable` looks at the start of a text, and knows where the fields of each document are.
+
+### Dropped connections
+
+- The error says that the connection was lost and why. If the query was not certain only
+  to read, the tab adds that its changes may or may not be saved. Rows that arrived stay.
+- The tab connects again by itself, once, and never runs the query again. If that fails, it
+  shows why, with "Connect Again".
+- A network that goes away says nothing. The connection to SQL Server asks after 30 quiet
+  seconds (TCP keepalive), so a waiting query fails after about a minute. A query that is
+  sent on a connection that is already dead can wait longer, until the system gives up;
+  cancelling ends it within five seconds. MongoDB's driver watches its servers itself.
+- `tests/shared/proxy.rs` stands between a driver and its server to cut the connection.
 
 ### Scripts for SQL Server
 
