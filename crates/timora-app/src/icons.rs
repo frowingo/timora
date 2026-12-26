@@ -11,7 +11,8 @@ pub fn connection(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::SqlServer => icon(include_bytes!("../icons/sql-server.svg")),
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/mongodb.svg")),
-        DatabaseKind::PostgreSql | DatabaseKind::MySql | DatabaseKind::Sqlite => database(),
+        DatabaseKind::PostgreSql => icon(include_bytes!("../icons/postgresql.svg")),
+        DatabaseKind::MySql | DatabaseKind::Sqlite => database(),
     }
 }
 
@@ -42,7 +43,7 @@ pub fn object(folder: Folder) -> Icon {
     match folder {
         Folder::Tables | Folder::ExternalDataSources => table(DatabaseKind::SqlServer),
         Folder::Collections => table(DatabaseKind::MongoDb),
-        Folder::Views => icon(include_bytes!("../icons/view.svg")),
+        Folder::Views | Folder::MaterializedViews => icon(include_bytes!("../icons/view.svg")),
         Folder::Columns | Folder::Fields | Folder::Parameters => {
             icon(include_bytes!("../icons/column.svg"))
         }
@@ -52,10 +53,11 @@ pub fn object(folder: Folder) -> Icon {
         Folder::Indexes | Folder::Statistics => icon(include_bytes!("../icons/index.svg")),
         Folder::Triggers | Folder::DatabaseTriggers => icon(include_bytes!("../icons/trigger.svg")),
         Folder::Procedures
+        | Folder::Functions
         | Folder::TableFunctions
         | Folder::ScalarFunctions
         | Folder::AggregateFunctions => icon(include_bytes!("../icons/function.svg")),
-        Folder::Users | Folder::DatabaseRoles | Folder::ApplicationRoles => {
+        Folder::Users | Folder::Roles | Folder::DatabaseRoles | Folder::ApplicationRoles => {
             Icon::new(IconName::User)
         }
         _ => icon(include_bytes!("../icons/object.svg")),

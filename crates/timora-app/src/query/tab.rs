@@ -212,7 +212,10 @@ impl QueryTab {
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
         let highlighting = {
             let connections = connections.read(cx);
-            highlight::factory(Kind::default(), connections.highlighter(QueryLanguage::Sql))
+            highlight::factory(
+                Kind::default(),
+                connections.highlighter(None, QueryLanguage::Sql),
+            )
         };
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)

@@ -97,9 +97,10 @@ enum Cell<'a> {
 
 impl ResultTable {
     pub fn new(columns: Vec<timora_core::Column>) -> Self {
-        let json = columns
-            .iter()
-            .map(|column| column.type_name.eq_ignore_ascii_case("json"));
+        let json = columns.iter().map(|column| {
+            let is = |name: &str| column.type_name.eq_ignore_ascii_case(name);
+            is("json") || is("jsonb")
+        });
         let json = json.collect();
         let is_cut_json =
             matches!(columns.as_slice(), [column] if column.name.starts_with(FOR_JSON));

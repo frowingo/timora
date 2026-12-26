@@ -32,6 +32,13 @@ mongodb = { version = "3.11", default-features = false, features = [
     "rustls-tls",
 ] }
 
+# See docs/decisions/0021-postgresql.md. The other two are already there because of
+# `tiberius` and `mongodb`.
+tokio-postgres = "0.7.19"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+tokio-rustls = { version = "0.26", default-features = false }
+
 async-trait = "0.1"
 # The version that `mongodb` uses, for its conversion from and to JSON.
 bson = { version = "3", features = ["serde_json-1"] }

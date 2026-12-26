@@ -82,7 +82,10 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] Documents as a table and as JSON, and export to Excel, CSV and JSON
 - [ ] Check MongoDB on a real Atlas cluster: SRV, TLS, an address that is not
   allowed, and a user who may not list databases
-- [ ] PostgreSQL driver
+- [x] PostgreSQL driver: connect, browse, query, cancel and edit rows, with its own
+  colours, and `postgresql://` addresses. See `docs/decisions/0021-postgresql.md`
+- [ ] Check PostgreSQL on a real hosted server, such as Neon, Supabase or Azure: the
+  certificate, and a pooler in front of the server
 
 ## Phase 3: MySQL and SQLite
 

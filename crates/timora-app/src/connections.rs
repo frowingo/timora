@@ -215,12 +215,19 @@ impl Connections {
         self.driver(kind)?.browse(table)
     }
 
-    /// Colours for the text of a query.
-    pub fn highlighter(&self, language: QueryLanguage) -> Option<&'static dyn Highlighter> {
+    /// Colours for the text of a query. Without a connection they are those of the
+    /// first database that has this language.
+    pub fn highlighter(
+        &self,
+        kind: Option<DatabaseKind>,
+        language: QueryLanguage,
+    ) -> Option<&'static dyn Highlighter> {
         let mut drivers = self.drivers.iter();
-        drivers
-            .find(|driver| driver.capabilities().query_language == language)?
-            .highlighter()
+        let driver = match kind {
+            Some(kind) => self.driver(kind),
+            None => drivers.find(|driver| driver.capabilities().query_language == language),
+        };
+        driver?.highlighter()
     }
 
     /// Reads the password and starts connecting. Dropping the task stops both.

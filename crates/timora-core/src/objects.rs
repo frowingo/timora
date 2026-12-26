@@ -51,6 +51,8 @@ pub enum Folder {
     Indexes,
     Statistics,
     Parameters,
+    MaterializedViews,
+    Extensions,
 }
 
 impl Folder {
@@ -103,6 +105,8 @@ impl Folder {
             Self::Indexes => "Indexes",
             Self::Statistics => "Statistics",
             Self::Parameters => "Parameters",
+            Self::MaterializedViews => "Materialized Views",
+            Self::Extensions => "Extensions",
         }
     }
 
@@ -114,7 +118,7 @@ impl Folder {
 
     /// Its objects have rows to look at.
     pub fn has_rows(self) -> bool {
-        self.has_tables() || self == Self::Views
+        self.has_tables() || matches!(self, Self::Views | Self::MaterializedViews)
     }
 }
 

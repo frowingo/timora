@@ -21,7 +21,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, component::TitleBar, px, size};
 
 use timora_core::DriverRuntime;
-use timora_drivers::{MongoDb, SqlServer};
+use timora_drivers::{MongoDb, PostgreSql, SqlServer};
 
 use crate::{
     connections::{ConnectionFile, Connections, Keychain},
@@ -51,7 +51,7 @@ fn main() -> std::io::Result<()> {
                     ConnectionFile::in_config_folder(),
                     Rc::new(Keychain),
                     runtime,
-                    vec![Arc::new(SqlServer), Arc::new(MongoDb)],
+                    vec![Arc::new(SqlServer), Arc::new(MongoDb), Arc::new(PostgreSql)],
                     cx,
                 )
             });
