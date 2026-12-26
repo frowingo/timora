@@ -44,6 +44,47 @@ pub(crate) const MAX_PREALLOC: usize = 8192; // 8 KiB
 /// without limit and OOM the client on a single column value.
 pub(crate) const MAX_PLP_SIZE: usize = i32::MAX as usize;
 
+/// Decodes text in a code page. If its end is missing, the last character may be
+/// incomplete and is then left out.
+fn decode_text(
+    encoding: &'static encoding_rs::Encoding,
+    bytes: &[u8],
+    is_cut: bool,
+) -> crate::Result<String> {
+    let invalid = || crate::Error::Encoding("invalid sequence".into());
+
+    if !is_cut {
+        return encoding
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.to_string())
+            .ok_or_else(invalid);
+    }
+
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let length = decoder
+        .max_utf8_buffer_length_without_replacement(bytes.len())
+        .ok_or_else(invalid)?;
+    let mut text = String::with_capacity(length);
+    match decoder
+        .decode_to_string_without_replacement(bytes, &mut text, false)
+        .0
+    {
+        encoding_rs::DecoderResult::InputEmpty => Ok(text),
+        _ => Err(invalid()),
+    }
+}
+
+/// Removes the first half of a UTF-16 character from the end of a value that was
+/// cut there.
+fn drop_half_character(bytes: &mut Vec<u8>) {
+    bytes.truncate(bytes.len() / 2 * 2);
+    if let [.., low, high] = bytes[..] {
+        if (0xd800..0xdc00).contains(&u16::from_le_bytes([low, high])) {
+            bytes.truncate(bytes.len() - 2);
+        }
+    }
+}
+
 use super::{Encode, FixedLenType, TypeInfo, VarLenType};
 #[cfg(feature = "tds73")]
 use crate::tds::time::{Date, DateTime2, DateTimeOffset, Time};

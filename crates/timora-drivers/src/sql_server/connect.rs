@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
+use socket2::{SockRef, TcpKeepalive};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, error::Error};
 use timora_core::{ConnectionOptions, DriverError, ErrorKind};
 use tokio::{
@@ -20,6 +21,13 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long to wait before asking again for a database that is starting.
 const PAUSE: Duration = Duration::from_secs(2);
+
+/// When to ask a silent server whether it is still there, how often, and how many
+/// times. A network that went away says nothing, and a query would wait for ever. The
+/// system of the server answers, so a query that takes long does not matter.
+const QUIET: Duration = Duration::from_secs(30);
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+const ASK_TIMES: u32 = 3;
 
 /// "Database is not currently available". The first sign-in to a paused
 /// database gets this at once and makes it start.
@@ -111,6 +119,7 @@ async fn open(options: &ConnectionOptions, address: &Address) -> tiberius::Resul
     messages::keep_listening();
     let tcp = TcpStream::connect((address.host.as_str(), address.port)).await?;
     tcp.set_nodelay(true)?;
+    keep_alive(&tcp)?;
     let mut client = Client::connect(config(options, address), tcp.compat_write()).await?;
     let answer = client.simple_query(catalog::ABOUT_CONNECTION).await?;
     let row = answer.into_row().await?;
@@ -121,6 +130,14 @@ async fn open(options: &ConnectionOptions, address: &Address) -> tiberius::Resul
         database,
         one_database: edition == Some(AZURE_SQL_DATABASE),
     })
+}
+
+fn keep_alive(tcp: &TcpStream) -> std::io::Result<()> {
+    let ask = TcpKeepalive::new()
+        .with_time(QUIET)
+        .with_interval(ASK_AGAIN)
+        .with_retries(ASK_TIMES);
+    SockRef::from(tcp).set_tcp_keepalive(&ask)
 }
 
 fn config(options: &ConnectionOptions, address: &Address) -> Config {

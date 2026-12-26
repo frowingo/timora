@@ -91,8 +91,10 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 ## Phase 4: v0.1
 
-- [ ] Tests for very large results, dropped connections and slow servers
-- [ ] Limit the size of a single value. Only the number of rows is limited today
+- [x] Tests for very large values and results, and for dropped connections
+- [ ] Tests for slow servers
+- [x] Limit the size of a single value and of all rows together. See
+  `docs/decisions/0019-size-limits.md`
 - [x] macOS app in a disk image, with a script and a workflow. See `docs/releasing.md`
 - [ ] Build it signed with the owner's Developer ID certificate, and check that macOS asks
   for a password of the keychain only once

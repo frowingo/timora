@@ -21,10 +21,10 @@ use mongodb::{
     options::{Collation, CollationStrength, Hint},
 };
 use timora_core::{
-    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject,
-    Driver, DriverError, EditableRows, ErrorKind, FieldChange, Folder, FolderParent, Highlighter,
-    MongoDbSettings, QueryLanguage, QueryOutput, RowChange, RowChanges, RowCount, RowsRequest,
-    Saved, Table, TableDesign, TableRowCount, Value,
+    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
+    DatabaseKind, DbObject, Driver, DriverError, EditableRows, ErrorKind, FieldChange, Folder,
+    FolderParent, Highlighter, MongoDbSettings, QueryLanguage, QueryOutput, RowChange, RowChanges,
+    RowCount, RowsRequest, Saved, Table, TableDesign, TableRowCount, Value,
 };
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -244,8 +244,22 @@ impl Connection for MongoDbConnection {
                 filter.is_none().then(|| doc! { edit::ID: 1 }),
                 |find, sort| find.sort(sort),
             );
-        let reading = async { find.await?.try_collect::<Vec<_>>().await };
-        edit::rows(&self.request(reading, cancel).await?)
+        let reading = async {
+            let (mut cursor, mut documents, mut size) = (find.await?, Vec::new(), 0);
+            while size <= DEFAULT_SIZE_LIMIT
+                && let Some(document) = cursor.try_next().await?
+            {
+                // What cannot be read is an error later.
+                size += value::document(&document).map_or(0, |document| document.size());
+                documents.push(document);
+            }
+            Ok((documents, size))
+        };
+        let (documents, size) = self.request(reading, cancel).await?;
+        if size > DEFAULT_SIZE_LIMIT {
+            return Err(DriverError::too_large_to_edit());
+        }
+        edit::rows(&documents)
     }
 
     /// One after the other. Only a replica set could undo them together.
@@ -811,14 +825,12 @@ fn error_for_user(error: Error) -> DriverError {
             code: u32::try_from(command.code).ok(),
             ..DriverError::new(ErrorKind::Server, command.message.clone())
         },
-        Reason::Io(cause) => DriverError::new(ErrorKind::ConnectionLost, cause.to_string()),
+        Reason::Io(cause) => DriverError::lost_by(cause.kind(), &cause.to_string()),
         Reason::ServerSelection { .. } => DriverError::new(
             ErrorKind::ConnectionLost,
             "The server cannot be reached any more.",
         ),
-        Reason::ConnectionPoolCleared { .. } | Reason::Shutdown => {
-            DriverError::new(ErrorKind::ConnectionLost, "The connection was lost.")
-        }
+        Reason::ConnectionPoolCleared { .. } | Reason::Shutdown => DriverError::connection_lost(),
         Reason::Authentication { .. } => DriverError::new(
             ErrorKind::ConnectionLost,
             "The server no longer accepts the user name or the password.",

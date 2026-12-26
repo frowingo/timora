@@ -21,7 +21,7 @@ where
     // `len` is untrusted; the bulk reader caps the up-front reservation (see
     // MAX_PREALLOC) and grows in bounded windows as bytes arrive.
     let mut buf = Vec::new();
-    crate::sql_read_bytes::read_bytes_into(src, &mut buf, len, super::MAX_PREALLOC).await?;
+    crate::sql_read_bytes::read_value_into(src, &mut buf, len, super::MAX_PREALLOC).await?;
 
     Ok(ColumnData::Binary(Some(buf.into())))
 }

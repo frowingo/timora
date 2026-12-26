@@ -22,10 +22,19 @@ pub(super) fn columns(columns: &[tiberius::Column]) -> Vec<Column> {
 
 pub(super) fn row(row: tiberius::Row) -> Row {
     let types: Vec<_> = row.columns().iter().map(|c| c.column_type()).collect();
-    row.into_iter()
+    let cut = row.cut_values().to_vec();
+    let mut values: Row = row
+        .into_iter()
         .zip(types)
         .map(|(data, column)| value(data, column))
-        .collect()
+        .collect();
+    for (index, size) in cut {
+        if let Some(value) = values.get_mut(index) {
+            let start = Box::new(std::mem::replace(value, Value::Null));
+            *value = Value::Cut { start, size };
+        }
+    }
+    values
 }
 
 fn value(data: ColumnData<'static>, column: ColumnType) -> Value {

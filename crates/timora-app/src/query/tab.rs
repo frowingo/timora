@@ -30,7 +30,7 @@ use super::{
     export_all::{FullExport, Sent},
     highlight,
     kind::Kind,
-    output::{ExportAll, Output, Phase, ShowJson},
+    output::{ExportAll, Hint, Output, Phase, ShowJson},
 };
 use crate::{
     connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection},
@@ -61,7 +61,7 @@ pub struct QueryTab {
     pub(super) export: Option<FullExport>,
     pub(super) notice: Option<Notice>,
     hides_results: bool,
-    _changes: [Subscription; 4],
+    _changes: [Subscription; 5],
 }
 
 /// What concerns more than the tab.
@@ -209,6 +209,10 @@ impl QueryTab {
                 cx.notify();
             }
         });
+        let hint = cx.subscribe(&output, |this, _, Hint(text), cx| {
+            this.notice = Some(Notice::Hint(text.clone()));
+            cx.notify();
+        });
         let follow = cx.observe(&connections, |this, _, cx| this.follow_connections(cx));
         let highlighting = {
             let connections = connections.read(cx);
@@ -245,7 +249,7 @@ impl QueryTab {
             export: None,
             notice: None,
             hides_results: false,
-            _changes: [export_all, show_json, follow, typing],
+            _changes: [export_all, show_json, hint, follow, typing],
             connections,
         };
         // The other tab may still use details from before a change.
@@ -808,7 +812,19 @@ impl QueryTab {
             && run.request.as_mut().is_some_and(answers)
         {
             let lines_above = run.lines_above;
+            let may_have_changed = !self.target.as_ref().is_some_and(|target| {
+                self.connections
+                    .read(cx)
+                    .only_reads(target.connection.kind, &run.text)
+            });
             let result = result.map(|_| ()).map_err(|error| DriverError {
+                message: match error.kind {
+                    ErrorKind::ConnectionLost if may_have_changed => format!(
+                        "{} Changes this query made may or may not be saved.",
+                        error.message
+                    ),
+                    _ => error.message,
+                },
                 // The driver counts from the start of what it was sent.
                 line: error.line.map(|line| line + lines_above),
                 ..error
@@ -1074,6 +1090,10 @@ impl QueryTab {
     }
 
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // Running the query connects as well, but not everybody wants to run it again.
+        let can_reconnect = matches!(self.notice, Some(Notice::Problem(_)))
+            && self.link.is_none()
+            && self.target.is_some();
         let (alert, label) = match self.notice.as_ref()? {
             Notice::Hint(text) => (Alert::info("alert", text.clone()), text.clone()),
             Notice::Reset(text) => (
@@ -1093,10 +1113,30 @@ impl QueryTab {
                 .test_support()
                 .flex_shrink_0()
                 .p_2()
-                .child(alert.on_close(cx.listener(|this, _, _, cx| {
-                    this.notice = None;
-                    cx.notify();
-                }))),
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(alert.on_close(cx.listener(
+                            |this, _, _, cx| {
+                                this.notice = None;
+                                cx.notify();
+                            },
+                        ))))
+                        .when(can_reconnect, |this| {
+                            this.child(
+                                Button::new("connect-again")
+                                    .outline()
+                                    .small()
+                                    .label("Connect Again")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.link.is_none() {
+                                            this.notice = None;
+                                            this.connect(None, window, cx);
+                                        }
+                                    })),
+                            )
+                        }),
+                ),
         )
     }
 }

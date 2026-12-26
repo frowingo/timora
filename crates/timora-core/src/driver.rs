@@ -10,6 +10,14 @@ use crate::{
 /// The row limit of a query unless the user chooses another.
 pub const DEFAULT_ROW_LIMIT: usize = 1_000;
 
+/// The most of one value that a query loads, in bytes as the server sends them. It
+/// is as much as a tab can show.
+pub const DEFAULT_VALUE_LIMIT: usize = 10 * 1024 * 1024;
+
+/// The most memory for all rows of a query. Without it 1,000 rows could still be
+/// many gigabytes.
+pub const DEFAULT_SIZE_LIMIT: usize = 256 * 1024 * 1024;
+
 /// One database product.
 #[async_trait]
 pub trait Driver: Send + Sync {
@@ -213,6 +221,12 @@ pub struct QueryRequest {
     pub text: String,
     /// The most rows or documents to deliver, over all results of the query.
     pub row_limit: usize,
+    /// The most bytes to load of one value. A longer one arrives as
+    /// [`Value::Cut`](crate::Value::Cut).
+    pub value_limit: usize,
+    /// About how many bytes all rows or documents together may take. The first one is
+    /// always delivered.
+    pub size_limit: usize,
     /// Deliver only this result, counted from 0.
     pub only_result: Option<usize>,
     /// Run on this database, and go back to the current one afterwards.
@@ -224,16 +238,21 @@ impl QueryRequest {
         Self {
             text: text.into(),
             row_limit: DEFAULT_ROW_LIMIT,
+            value_limit: DEFAULT_VALUE_LIMIT,
+            size_limit: DEFAULT_SIZE_LIMIT,
             only_result: None,
             database: None,
         }
     }
 
-    /// Every row of one result of the query.
+    /// Every row of one result of the query, with whole values. The caller has to pass
+    /// them on instead of keeping them.
     pub fn complete(text: impl Into<String>, result: usize, database: Option<String>) -> Self {
         Self {
             text: text.into(),
             row_limit: usize::MAX,
+            value_limit: usize::MAX,
+            size_limit: usize::MAX,
             only_result: Some(result),
             database,
         }

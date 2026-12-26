@@ -1,7 +1,7 @@
 //! One result of a query, shown as a table.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fmt::{self, Write},
     ops::Range,
     sync::Arc,
@@ -26,6 +26,9 @@ use super::output::copy_menu;
 
 /// The most characters of a value a cell shows. A value can be megabytes long.
 const CELL_LIMIT: usize = 300;
+
+/// How far to look for the first and the last character of a text.
+const SPACE_LIMIT: usize = 1_000;
 
 /// The start of the name that SQL Server gives the column of `FOR JSON`.
 const FOR_JSON: &str = "JSON_F52E2B61-18A1-11d1-B105-00805F49916B";
@@ -75,6 +78,8 @@ pub struct ResultTable {
     json: Vec<bool>,
     /// The server cuts the only value of `FOR JSON` into rows.
     is_cut_json: bool,
+    /// How many values are too long, so that only their start is loaded.
+    cut_values: usize,
     /// Only for documents. Each is a row with one value, and its fields are the
     /// columns.
     fields: Option<Fields>,
@@ -82,8 +87,12 @@ pub struct ResultTable {
 
 #[derive(Default)]
 struct Fields {
-    /// The same names as those of the columns.
-    known: HashSet<String>,
+    /// The names of the columns, and which column each one is.
+    known: HashMap<String, usize>,
+    /// Where each document has the field of a column. Searching for it whenever a
+    /// cell is drawn would take seconds for documents with many thousand fields.
+    /// Columns that a document came before are missing at the end.
+    places: Vec<Vec<Option<usize>>>,
     /// There are more than get a column.
     left_out: bool,
 }
@@ -115,6 +124,7 @@ impl ResultTable {
             names,
             json,
             is_cut_json,
+            cut_values: 0,
             rows: Vec::new(),
             fields: None,
         }
@@ -145,10 +155,21 @@ impl ResultTable {
         self.fields.as_ref().is_some_and(|fields| fields.left_out)
     }
 
+    pub fn cut_values(&self) -> usize {
+        self.cut_values
+    }
+
+    /// Whether only the start of this value is loaded.
+    pub fn is_cut(&self, row: usize, column: usize) -> bool {
+        matches!(self.cell(row, column), Some(Cell::Value(value)) if is_cut(value))
+    }
+
     /// Adds rows. Returns whether the columns changed, which is only possible
     /// with the first ones.
     pub fn add(&mut self, rows: Vec<Row>) -> bool {
         let first = self.rows.is_empty() && !rows.is_empty();
+        let values = rows.iter().flatten();
+        self.cut_values += values.filter(|value| is_cut(value)).count();
         self.rows.extend(rows.into_iter().map(Arc::new));
         if first {
             self.fit_columns(0..self.columns.len(), 0);
@@ -159,20 +180,28 @@ impl ResultTable {
     pub fn add_documents(&mut self, documents: Vec<Document>) -> bool {
         let (first_column, first_row) = (self.columns.len(), self.rows.len());
         let fields = self.fields.get_or_insert_default();
-        let names = documents.iter().flat_map(|document| &document.fields);
-        for (name, _) in names {
-            if fields.known.contains(name) {
-                continue;
+        for document in &documents {
+            let mut places = vec![None; self.columns.len()];
+            for (place, (name, _)) in document.fields.iter().enumerate() {
+                if let Some(column) = fields.known.get(name) {
+                    if let Some(known @ None) = places.get_mut(*column) {
+                        *known = Some(place);
+                    }
+                    continue;
+                }
+                let index = self.columns.len();
+                if index == FIELD_LIMIT {
+                    fields.left_out = true;
+                    continue;
+                }
+                fields.known.insert(name.clone(), index);
+                places.push(Some(place));
+                let column = Column::new(index.to_string(), one_line(name));
+                self.columns.push(column.width(width(name.chars().count())));
+                self.names.push(name.clone());
+                self.numeric.push(false);
             }
-            if self.columns.len() == FIELD_LIMIT {
-                fields.left_out = true;
-                break;
-            }
-            fields.known.insert(name.clone());
-            let column = Column::new(self.columns.len().to_string(), one_line(name));
-            self.columns.push(column.width(width(name.chars().count())));
-            self.names.push(name.clone());
-            self.numeric.push(false);
+            fields.places.push(places);
         }
         let rows = documents
             .into_iter()
@@ -209,6 +238,13 @@ impl ResultTable {
             Some(Cell::Value(Value::Text(text))) => {
                 self.is_cut_json || self.json.get(column) == Some(&true) || looks_like_json(text)
             }
+            // The end that would tell is missing.
+            Some(Cell::Value(Value::Cut { start, .. })) => match &**start {
+                Value::Text(text) => {
+                    self.json.get(column) == Some(&true) || json_start(text).is_some()
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -243,12 +279,14 @@ impl ResultTable {
     }
 
     fn cell(&self, row: usize, column: usize) -> Option<Cell<'_>> {
-        let row = self.rows.get(row)?;
-        if self.fields.is_none() {
-            return row.get(column).map(Cell::Value);
-        }
-        let name = self.names.get(column)?;
-        Some(field(row, name).map_or(Cell::Missing, Cell::Value))
+        let values = self.rows.get(row)?;
+        let Some(fields) = &self.fields else {
+            return values.get(column).map(Cell::Value);
+        };
+        self.names.get(column)?;
+        let place = fields.places.get(row)?.get(column).copied().flatten();
+        let field = place.and_then(|place| document(values)?.fields.get(place));
+        Some(field.map_or(Cell::Missing, |(_, value)| Cell::Value(value)))
     }
 
     /// The start of a value. Nothing for a field that is missing.
@@ -265,13 +303,24 @@ impl ResultTable {
 /// is asked for each cell that is drawn, so it cannot read all of it. Names such as
 /// `[Order Details]` are not JSON.
 fn looks_like_json(text: &str) -> bool {
-    let text = text.trim();
+    let last = text.ceil_char_boundary(text.len().saturating_sub(SPACE_LIMIT));
+    json_start(text).is_some_and(|end| text[last..].trim_end().ends_with(end))
+}
+
+/// If a text starts like a JSON object or list, how it has to end.
+fn json_start(text: &str) -> Option<char> {
+    let text = text[..text.floor_char_boundary(SPACE_LIMIT)].trim_start();
     let (rest, end, may_follow) = match (text.strip_prefix('{'), text.strip_prefix('[')) {
         (Some(rest), _) => (rest, '}', "\"}"),
         (None, Some(rest)) => (rest, ']', "{[\"]-0123456789"),
-        (None, None) => return false,
+        (None, None) => return None,
     };
-    text.ends_with(end) && rest.trim_start().starts_with(|c| may_follow.contains(c))
+    let follows = rest.trim_start().starts_with(|c| may_follow.contains(c));
+    follows.then_some(end)
+}
+
+pub fn is_cut(value: &Value) -> bool {
+    matches!(value, Value::Cut { .. })
 }
 
 fn field<'a>(row: &'a Row, name: &str) -> Option<&'a Value> {
@@ -314,6 +363,11 @@ impl Part {
     /// How many rows or documents there are, in words.
     pub fn count(&self) -> String {
         self.items.count(self.len())
+    }
+
+    /// Whether only the start of some value is loaded.
+    pub fn is_cut(&self) -> bool {
+        self.items == Items::Rows && self.rows().flatten().any(is_cut)
     }
 
     /// The values of each row of a table, one for each name.
@@ -640,9 +694,16 @@ impl fmt::Write for Short {
     }
 }
 
+/// Enough of a text for a cell. Quoting looks at all of it before it writes anything.
+fn start_of(text: &str) -> &str {
+    let end = text.char_indices().nth(CELL_LIMIT + 1);
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
 /// `nested` values are inside a document or a list, where text needs quotes.
 fn write_value(out: &mut impl Write, value: &Value, nested: bool) -> fmt::Result {
     match value {
+        Value::Cut { start, .. } => write_value(out, start, nested),
         Value::Null if nested => out.write_str("null"),
         Value::Null => out.write_str("NULL"),
         Value::Bool(value) => write!(out, "{value}"),
@@ -654,7 +715,7 @@ fn write_value(out: &mut impl Write, value: &Value, nested: bool) -> fmt::Result
         Value::Float(value) => write!(out, "{value}"),
         Value::Decimal(text) | Value::Other { text, .. } => out.write_str(text),
         Value::Text(text) | Value::DateTime(text) | Value::Id(text) if nested => {
-            write!(out, "{text:?}")
+            write!(out, "{:?}", start_of(text))
         }
         Value::Text(text) | Value::DateTime(text) | Value::Id(text) => out.write_str(text),
         Value::Bytes(bytes) => {
@@ -677,7 +738,7 @@ fn write_value(out: &mut impl Write, value: &Value, nested: bool) -> fmt::Result
                 if index > 0 {
                     out.write_str(", ")?;
                 }
-                write!(out, "{name:?}: ")?;
+                write!(out, "{:?}: ", start_of(name))?;
                 write_value(out, value, true)?;
             }
             out.write_str("}")
@@ -787,6 +848,70 @@ mod tests {
         }
         let long = cell(&Value::Bytes(vec![0; 1_000_000]));
         assert_eq!(long.chars().count(), CELL_LIMIT + 1);
+    }
+
+    /// Drawing a cell must not take longer for a value of many megabytes.
+    #[test]
+    fn a_cell_needs_only_the_start_of_a_nested_text() {
+        let long = |text: &str| {
+            let fields = vec![("a".into(), Value::Text(text.repeat(CELL_LIMIT * 4)))];
+            Value::Document(Document { fields })
+        };
+        for text in ["x", "\"", "ç"] {
+            let shown = cell(&long(text));
+            assert_eq!(shown.chars().count(), CELL_LIMIT + 1, "{shown}");
+            assert!(shown.starts_with("{\"a\": \"") && shown.ends_with('…'));
+        }
+        assert_eq!(start_of(&"ç".repeat(1_000_000)).len(), 2 * (CELL_LIMIT + 1));
+    }
+
+    #[test]
+    fn a_value_that_was_cut_is_known() {
+        let column = |name: &str| timora_core::Column {
+            name: name.into(),
+            type_name: "varchar".into(),
+        };
+        let cut = |text: &str| Value::Cut {
+            start: Box::new(Value::Text(text.into())),
+            size: 1 << 30,
+        };
+        let mut table = ResultTable::new(vec![column("a"), column("b")]);
+        table.add(vec![
+            vec![Value::Int(1), cut("[1, 2")],
+            vec![Value::Int(2), cut("text")],
+        ]);
+        assert_eq!(table.cut_values(), 2);
+        assert!(table.is_cut(0, 1) && !table.is_cut(0, 0));
+        assert!(table.is_json(0, 1) && !table.is_json(1, 1));
+        assert!(table.part(None, None).is_cut() && !table.part(None, Some(0)).is_cut());
+        assert_eq!(table.part(Some(&[1]), Some(1)).to_clipboard(false), "text");
+    }
+
+    /// Data that is used as names. It took minutes when each cell searched its field.
+    #[test]
+    fn documents_with_many_fields_of_their_own_are_no_problem() {
+        let document = |number: i64| Document {
+            fields: (0..20_000)
+                .map(|field| (format!("{number}-{field}"), Value::Int(field)))
+                .chain([("same".into(), Value::Int(number))])
+                .collect(),
+        };
+        let mut table = ResultTable::documents();
+        // Its last field gets a column before there are too many.
+        table.add_documents(vec![Document {
+            fields: vec![
+                ("same".into(), Value::Int(-1)),
+                ("same".into(), Value::Null),
+            ],
+        }]);
+        table.add_documents((0..20).map(document).collect());
+        assert_eq!(table.names.len(), FIELD_LIMIT);
+        assert!(table.leaves_out_fields());
+        assert_eq!(table.cell_start(0, 0).as_deref(), Some("-1"));
+        assert_eq!(table.cell_start(20, 0).as_deref(), Some("19"));
+        assert_eq!(table.cell_start(1, 2).as_deref(), Some("1"));
+        assert_eq!(table.cell_start(0, 2), None);
+        assert_eq!(table.cell_start(2, 2), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ where
                 0xffff => Ok(None),
                 _ => {
                     let mut data = Vec::new();
-                    crate::sql_read_bytes::read_bytes_into(
+                    crate::sql_read_bytes::read_value_into(
                         src,
                         &mut data,
                         len,
@@ -75,7 +75,7 @@ where
 
                 // Bulk-read the whole chunk (packet-aware), appending it to the
                 // running accumulation buffer.
-                crate::sql_read_bytes::read_bytes_into(
+                crate::sql_read_bytes::read_value_into(
                     src,
                     &mut data,
                     chunk_size,

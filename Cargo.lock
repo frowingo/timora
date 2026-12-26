@@ -8042,6 +8042,7 @@ dependencies = [
  "rustls",
  "secrecy",
  "serde_json",
+ "socket2",
  "tiberius",
  "timora-core",
  "tokio",
