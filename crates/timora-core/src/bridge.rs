@@ -460,6 +460,7 @@ async fn run_command(
             {
                 connection.use_database(database, cancel).await?;
             }
+            connection.use_table(query.table.as_deref());
             let mut output = QueryOutput::new(sink, &query);
             let result = connection.run_query(&query.text, &mut output, cancel).await;
             // Rows that came before an error are worth showing.

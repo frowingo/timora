@@ -48,12 +48,20 @@ pub struct PastQuery {
     pub kind: DatabaseKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// The container, for a database whose queries do not name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
     /// Seconds since 1970.
     at: u64,
 }
 
 impl PastQuery {
-    pub fn new(text: String, connection: &SavedConnection, database: Option<String>) -> Self {
+    pub fn new(
+        text: String,
+        connection: &SavedConnection,
+        database: Option<String>,
+        table: Option<String>,
+    ) -> Self {
         Self {
             id: Uuid::new_v4(),
             text,
@@ -61,6 +69,7 @@ impl PastQuery {
             connection_name: connection.name.clone(),
             kind: connection.kind,
             database,
+            table,
             at: now(),
         }
     }
@@ -68,6 +77,7 @@ impl PastQuery {
     fn is_same(&self, other: &Self) -> bool {
         self.connection == other.connection
             && self.database == other.database
+            && self.table == other.table
             && self.text == other.text
     }
 
@@ -88,9 +98,12 @@ impl PastQuery {
     }
 
     fn place(&self) -> String {
-        match &self.database {
-            Some(database) => format!("{database}, {}", self.connection_name),
-            None => self.connection_name.clone(),
+        match (&self.database, &self.table) {
+            (Some(database), Some(table)) => {
+                format!("{database}.{table}, {}", self.connection_name)
+            }
+            (Some(database), None) => format!("{database}, {}", self.connection_name),
+            (None, _) => self.connection_name.clone(),
         }
     }
 }
@@ -400,6 +413,7 @@ mod tests {
             connection_name: "Local".into(),
             kind: DatabaseKind::SqlServer,
             database: Some(database.into()),
+            table: None,
             at: 0,
         }
     }
@@ -407,6 +421,23 @@ mod tests {
     fn texts(all: &Queries) -> Vec<&str> {
         let texts = all.queries.iter().map(|query| query.text.as_str());
         texts.collect()
+    }
+
+    #[test]
+    fn the_same_query_on_another_container_is_another_one() {
+        let on = |table: &str| PastQuery {
+            table: Some(table.into()),
+            ..query("SELECT * FROM c", "shop")
+        };
+        assert!(on("orders").is_same(&on("orders")));
+        assert!(!on("orders").is_same(&on("customers")));
+        assert_eq!(on("orders").place(), "shop.orders, Local");
+        let kept = serde_json::to_string(&on("orders")).unwrap();
+        let read: PastQuery = serde_json::from_str(&kept).unwrap();
+        assert_eq!(read.table.as_deref(), Some("orders"));
+        // Files of earlier versions have none.
+        let kept = serde_json::to_string(&query("SELECT 1", "shop")).unwrap();
+        assert!(!kept.contains("table"));
     }
 
     #[test]

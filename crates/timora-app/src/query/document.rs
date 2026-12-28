@@ -197,6 +197,7 @@ impl QueryTab {
         tab.target = about.connection.map(|connection| Target {
             connection,
             database: about.database.map(SharedString::from),
+            table: about.table.map(SharedString::from),
         });
         tab.set_kind(about.kind, cx);
         tab.follow_connections(cx);
@@ -228,6 +229,11 @@ impl QueryTab {
                     .target
                     .as_ref()
                     .and_then(|target| target.database.as_ref())
+                    .map(ToString::to_string),
+                table: self
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.table.as_ref())
                     .map(ToString::to_string),
             },
             text: self.editor.read(cx).text().clone(),

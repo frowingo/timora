@@ -49,6 +49,9 @@ impl Driver for SqlServer {
             default_schema: Some("dbo"),
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 

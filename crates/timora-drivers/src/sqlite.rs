@@ -39,6 +39,9 @@ impl Driver for Sqlite {
             // SQLite would have to count every row.
             estimated_row_counts: false,
             query_language: QueryLanguage::Sql,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 

@@ -9,6 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::DialogFooter,
     },
+    prelude::FluentBuilder as _,
 };
 use timora_core::{
     DatabaseKind, Document, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryRequest,
@@ -18,7 +19,7 @@ use tokio::sync::mpsc;
 
 use super::{
     export::{Complete, Unfinished, Writer},
-    output::{ExportEnd, Exporting, ResultToExport, ask_for_path, source},
+    output::{ExportEnd, Exporting, ResultToExport, ask_for_path, request_units, source},
     result::{Items, column_names},
     tab::QueryTab,
 };
@@ -33,6 +34,8 @@ pub(super) struct Sent {
     pub text: String,
     /// The one it started on.
     pub database: Option<String>,
+    /// The one it was for, if it does not name it.
+    pub table: Option<String>,
 }
 
 pub(super) struct FullExport {
@@ -87,7 +90,11 @@ impl QueryTab {
             });
             return;
         };
-        if self.connections.read(cx).only_reads(sent.kind, &sent.text) {
+        let connections = self.connections.read(cx);
+        let only_reads = connections.only_reads(sent.kind, &sent.text);
+        let can = connections.capabilities(sent.kind);
+        let is_charged = can.is_some_and(|can| can.charges_for_queries);
+        if only_reads && !is_charged {
             self.start_full_export(what, sent, cx);
             return;
         }
@@ -97,11 +104,22 @@ impl QueryTab {
             true => " and only the start of long values",
             false => "",
         };
-        let text = SharedString::from(format!(
+        let charge = self.output.read(cx).charge().unwrap_or_default();
+        let charged = format!(
+            "To export everything, Timora has to run the query again and read to the end, and \
+             {} charges for that. The {loaded} shown used {}. You can also export only those.",
+            sent.kind,
+            request_units(charge),
+        );
+        let may_change = format!(
             "To export all rows, Timora has to run the query again. This query may do more than \
              read. Changes it makes, such as inserting rows, would be made a second time. You can \
              also export only the {loaded} shown{cut}."
-        ));
+        );
+        let text = SharedString::from(match only_reads {
+            true => charged,
+            false => may_change,
+        });
         window.open_alert_dialog(cx, move |alert, _, _| {
             let on_click = |run_again: bool| {
                 let (tab, what, sent) = (tab.clone(), what.clone(), sent.clone());
@@ -136,7 +154,10 @@ impl QueryTab {
                         )
                         .child(
                             Button::new("run-again")
-                                .danger()
+                                .map(|button| match only_reads {
+                                    true => button.primary(),
+                                    false => button.danger(),
+                                })
                                 .label("Run Again")
                                 .on_click(on_click(true)),
                         ),
@@ -176,6 +197,8 @@ impl QueryTab {
             let ended = ended.await;
             let _ = this.update(cx, |this, cx| this.end_export(ended, cx));
         });
+        self.output
+            .update(cx, |output, _| output.charge_export(None));
         self.export = Some(FullExport {
             result: index,
             items,
@@ -202,8 +225,16 @@ impl QueryTab {
         let (Some(export), Some(session), true) = (&mut self.export, session, same_session) else {
             return Err("The session of the query has ended. Run the query again first.".into());
         };
-        let Sent { text, database, .. } = export.sent.clone();
-        let query = QueryRequest::complete(text, export.result, database);
+        let Sent {
+            text,
+            database,
+            table,
+            ..
+        } = export.sent.clone();
+        let query = QueryRequest {
+            table,
+            ..QueryRequest::complete(text, export.result, database)
+        };
         export.request = Some(session.run_query(query));
         export.to_file = Some(to_file);
         self.show_export(cx);
@@ -236,6 +267,10 @@ impl QueryTab {
                 what = Some(ForFile::Documents(documents));
             }
             // Messages were shown when the query ran first.
+            EventKind::Query(QueryEvent::Charged(units)) => {
+                self.output
+                    .update(cx, |output, _| output.charge_export(Some(units)));
+            }
             EventKind::Query(_) => {}
             EventKind::Finished(Err(error)) => {
                 self.fail_export(error, cx);

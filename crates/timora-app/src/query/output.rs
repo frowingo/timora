@@ -58,6 +58,8 @@ pub struct Output {
     /// Rows of all results.
     rows: usize,
     row_limit: Option<usize>,
+    /// The request units that the run used, if the database charges for them.
+    charge: Option<f64>,
     /// The rows end there because they are too large, not because they are too many.
     is_too_large: bool,
     /// Updates the time while a query runs.
@@ -117,6 +119,8 @@ pub type ExportEnd = Result<Option<Saved>, String>;
 struct Export {
     progress: Option<Exporting>,
     ended: Option<Result<Saved, String>>,
+    /// The request units that reading everything again used.
+    charge: Option<f64>,
     /// Writes rows that are loaded. The tab does it for all others.
     task: Option<Task<()>>,
 }
@@ -186,6 +190,7 @@ impl Output {
             status: Status::Idle,
             rows: 0,
             row_limit: None,
+            charge: None,
             is_too_large: false,
             clock: Task::ready(()),
             cell_menu: None,
@@ -248,6 +253,7 @@ impl Output {
                     .then(|| source(message.code, message.line)),
                 text: message.text.into(),
             }),
+            QueryEvent::Charged(units) => self.charge = Some(units),
             QueryEvent::MessageLimitReached => self.note(format!(
                 "Only the first {} messages are shown.",
                 count(MESSAGE_LIMIT)
@@ -285,6 +291,9 @@ impl Output {
         };
         self.status = Status::Ended { how, after };
         self.clock = Task::ready(());
+        if let Some(units) = self.charge {
+            self.note(format!("This query used {}.", request_units(units)));
+        }
 
         match result {
             Ok(()) if self.results.is_empty() => {
@@ -564,6 +573,7 @@ impl Output {
 
     /// Exports the rows that are loaded.
     pub fn export_loaded(&mut self, what: ResultToExport, cx: &mut Context<Self>) {
+        self.charge_export(None);
         let chosen = ask_for_path(&what, cx);
         let unfinished = cx.default_global::<Unfinished>().clone();
         self.show_export(Exporting::Choosing, cx);
@@ -581,6 +591,14 @@ impl Output {
         }));
     }
 
+    pub fn charge(&self) -> Option<f64> {
+        self.charge
+    }
+
+    pub fn charge_export(&mut self, units: Option<f64>) {
+        self.export.charge = units;
+    }
+
     pub fn show_export(&mut self, progress: Exporting, cx: &mut Context<Self>) {
         self.export.progress = Some(progress);
         self.export.ended = None;
@@ -590,6 +608,7 @@ impl Output {
     pub fn end_export(&mut self, ended: ExportEnd, cx: &mut Context<Self>) {
         self.export = Export {
             ended: ended.transpose(),
+            charge: self.export.charge,
             ..Export::default()
         };
         cx.notify();
@@ -723,6 +742,9 @@ impl Output {
                     saved.items.count(saved.rows),
                     saved.path.display()
                 );
+                if let Some(units) = self.export.charge {
+                    text.push_str(&format!(". Reading them used {}", request_units(units)));
+                }
                 if saved.sheets > 1 {
                     text.push_str(&format!(
                         ". They are on {} sheets, because an Excel sheet has room for 1,048,576 \
@@ -902,7 +924,8 @@ impl Output {
             1 => Some(rows),
             results => Some(format!("{rows} in {results} results")),
         };
-        let parts = [Some(state.to_owned()), rows, Some(time)];
+        let charge = self.charge.map(request_units);
+        let parts = [Some(state.to_owned()), rows, Some(time), charge];
         Some(parts.into_iter().flatten().collect())
     }
 
@@ -1029,6 +1052,14 @@ pub fn source(code: Option<u32>, line: Option<u32>) -> SharedString {
 
 fn count(number: usize) -> String {
     RowCount::Exact(number as u64).to_string()
+}
+
+/// `1,234.50 RUs`, as the Azure portal writes them.
+pub fn request_units(units: f64) -> String {
+    let text = format!("{units:.2}");
+    let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
+    let whole = whole.parse().map_or(whole.to_owned(), count);
+    format!("{whole}.{cents} RUs")
 }
 
 fn duration(time: Duration) -> String {

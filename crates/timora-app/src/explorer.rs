@@ -300,7 +300,8 @@ impl Explorer {
     /// Opens a collection, because there is little else to do with one. On a table
     /// a query that nobody asked for could be a surprise.
     fn open_collection(&mut self, row: &Row, cx: &mut Context<Self>) {
-        if self.kind(row.connection, cx) == Some(DatabaseKind::MongoDb) {
+        let kind = self.kind(row.connection, cx);
+        if kind.is_some_and(DatabaseKind::has_documents) {
             self.open_table(row, cx);
         }
     }
@@ -491,7 +492,7 @@ impl Explorer {
 
         let connected = catalog.is_some_and(Catalog::is_connected);
         let has_documents =
-            catalog.is_some_and(|catalog| catalog.connection().kind == DatabaseKind::MongoDb);
+            catalog.is_some_and(|catalog| catalog.connection().kind.has_documents());
         let unit = match has_documents {
             true => "documents",
             false => "rows",
@@ -499,6 +500,7 @@ impl Explorer {
         let nothing = match place {
             Place::Folder(_, Folder::Tables) => "No tables",
             Place::Folder(_, Folder::Collections) => "No collections",
+            Place::Folder(_, Folder::Containers) => "No containers",
             _ => "Nothing here",
         };
         let label = match label {
@@ -974,14 +976,17 @@ fn build_menu(menu: PopupMenu, explorer: &Entity<Explorer>, row: &Row, cx: &App)
     let closed = !catalog.is_connected() && !loading;
     menu.when_some(row.table(), |menu, (folder, _)| {
         let rows = match folder {
-            _ if catalog.connection().kind == DatabaseKind::MongoDb => "Show Documents",
+            _ if catalog.connection().kind.has_documents() => "Show Documents",
             _ => "Select Top 100",
         };
+        let connections = this.connections.read(cx);
+        let can = connections.capabilities(catalog.connection().kind);
+        let edits_rows = can.is_some_and(|can| can.edits_rows);
         menu.item(command(rows, |this, row, cx| this.open_table(row, cx)))
             .item(command("Design", |this, row, cx| {
                 this.browse(row, Show::Design, cx)
             }))
-            .when(folder.has_tables(), |menu| {
+            .when(folder.has_tables() && edits_rows, |menu| {
                 menu.item(command("Edit Data", |this, row, cx| {
                     this.browse(row, Show::Editor, cx)
                 }))
