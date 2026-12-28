@@ -66,6 +66,12 @@ and MongoDB:
   database has schemas or SQL. `default_schema` is the schema whose name the
   interface leaves out, `dbo` for SQL Server.
 - Tables are listed for a whole database in one request, and so are row counts.
+- Some databases have queries that do not name the table they are for. Then
+  `queries_one_table` is set, `QueryRequest::table` says which, and the bridge passes it on
+  with `Connection::use_table` before the query.
+- A database can charge for reading (`charges_for_queries`). Its driver reports what a query
+  used so far with `QueryOutput::charged`.
+- `edits_rows` says whether "Edit Data" is offered.
 - What depends on the server and not on the product, such as `Reach`, is known
   only after connecting and belongs to the `Connection`.
 - The driver understands the ways to write a server and a connection string of
@@ -88,7 +94,7 @@ skip the statements that follow, or undo a change that returns rows. So a
 it ends or the user cancels it. MongoDB runs no statement with side effects, so its
 driver closes the cursor at the limit. SQLite says which statements only read, and those end at the
 limit too. For MySQL the driver knows it only for plain queries (`mysql/reads.rs`). It stops those
-and reads the rest of all others.
+and reads the rest of all others. Azure Cosmos DB is not asked for more pages.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
@@ -160,6 +166,12 @@ the user chooses above it; `db.getSiblingDB("other")` names another one.
 If the user may not list all databases, the explorer shows those the server names
 to them and the one from the connection.
 
+### Queries for Azure Cosmos DB
+
+The text goes to the service as it is, without a `;` at the end, and to the container that
+is chosen above it (`query/container.rs`). A result is documents, or a table with the column
+`value` if its first item is not an object. See [decision 23](decisions/0023-cosmos-db.md).
+
 ### Scripts for SQLite
 
 SQLite itself splits the text into statements (`sqlite/script.rs`), so a trigger with several in
@@ -195,6 +207,8 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
   the saved one, which is read only if the user presses Test.
 - MongoDB allows a connection without a user. It has no password, and the keychain is
   not touched. Removing the user deletes the saved password.
+- An account of Azure Cosmos DB has a key and no user (`DatabaseKind::has_account_key`).
+  The key is kept like a password.
 - A connection to SQLite is a file: `host` is the path and `port` is 0
   (`DatabaseKind::is_file`). The form asks only for the file and a name.
 - A password is read only when connecting, by `Connections::open`, because the
@@ -202,7 +216,7 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
 
 ### Server names and connection strings
 
-`address.rs` of SQL Server, MongoDB, PostgreSQL and MySQL reads both. The text itself says which
+`address.rs` of SQL Server, MongoDB, PostgreSQL, MySQL and Azure Cosmos DB reads both. The text itself says which
 database it is for, so pasting also chooses the kind of a new connection.
 
 - For SQL Server, the Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
@@ -219,6 +233,9 @@ database it is for, so pasting also chooses the kind of a new connection.
   counts as missing.
 - For MongoDB, several servers of a replica set stand in the Server field with commas
   between them. An address that is typed is read at Test or Save, not before its end.
+- For Azure Cosmos DB it is `AccountEndpoint=…;AccountKey=…`, or only the URI.
+- `Driver::server` must not guess a port. The form reads a saved name again, so a guess
+  would replace the saved port.
 - For PostgreSQL it can be `postgresql://…`, `host=… dbname=…` or `Host=…;Database=…`.
 
 ### Connecting to SQL Server
@@ -460,7 +477,7 @@ If the row limit was reached, `query/export_all.rs` runs the query again:
   on the same session, so temporary tables work. If that session has ended, only
   the loaded rows can be exported, and the user is asked.
 - It does so unasked only if `Driver::only_reads` is certain that the script
-  changes nothing. Otherwise the user chooses between running it again, exporting
+  changes nothing, and the database does not charge for it. Otherwise the user chooses between running it again, exporting
   the loaded rows, and cancelling. See
   [decision 8](decisions/0008-exporting-all-rows.md).
 - `QueryRequest::complete` delivers one result without a row limit. The rows go
@@ -512,5 +529,6 @@ only when the user asks, and is not part of the contract yet. `RowCount` in `tim
 | SQL Server | `sys.partitions` |
 | PostgreSQL | `pg_class.reltuples` (`-1` means never analysed) |
 | MongoDB | `estimatedDocumentCount` |
+| Azure Cosmos DB | None; counting uses request units |
 | MySQL | `information_schema.tables` |
 | SQLite | No estimate; exact count on request |

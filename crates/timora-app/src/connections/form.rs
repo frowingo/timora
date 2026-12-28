@@ -139,7 +139,7 @@ struct FieldErrors {
 
 /// What a password is asked for, and which kinds can do without.
 fn needs_user(kind: DatabaseKind) -> bool {
-    kind != DatabaseKind::MongoDb && !kind.is_file()
+    kind != DatabaseKind::MongoDb && !kind.is_file() && !kind.has_account_key()
 }
 
 /// The name of a connection that the user gives none.
@@ -257,7 +257,8 @@ impl ConnectionForm {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if !text.is_some_and(|text| self.fill_from(&text, window, cx)) {
             let text = "There is no connection string to paste. Copy one first. It starts like \
-                        this: Server=…;Database=…, mongodb://…, postgresql://… or mysql://…";
+                        this: Server=…;Database=…, AccountEndpoint=…, mongodb://…, \
+                        postgresql://… or mysql://…";
             self.pasted = Some(Pasted::Refused(text.into()));
             cx.notify();
         }
@@ -268,12 +269,13 @@ impl ConnectionForm {
         self.kind = kind;
         let (user, database) = match kind {
             DatabaseKind::MongoDb => ("No sign-in", "None"),
-            DatabaseKind::MySql => ("", "None"),
+            DatabaseKind::MySql | DatabaseKind::CosmosDb => ("", "None"),
             _ => ("", "Server default"),
         };
-        let (host, name) = match kind.is_file() {
-            true => ("The whole path, or ~/…", "Same as file"),
-            false => ("localhost", "Same as server"),
+        let (host, name) = match kind {
+            _ if kind.is_file() => ("The whole path, or ~/…", "Same as file"),
+            DatabaseKind::CosmosDb => ("name.documents.azure.com", "Same as account"),
+            _ => ("localhost", "Same as server"),
         };
         for (input, placeholder) in [
             (&self.host, host),
@@ -378,7 +380,7 @@ impl ConnectionForm {
             Some(password) => self.password.update(cx, |input, cx| {
                 input.set_value(password.expose_secret().to_owned(), window, cx);
             }),
-            None if has_user || needs_user(kind) => self
+            None if has_user || needs_user(kind) || kind.has_account_key() => self
                 .password
                 .update(cx, |input, cx| input.focus(window, cx)),
             None => {}
@@ -397,6 +399,7 @@ impl ConnectionForm {
         let is_file = self.kind.is_file();
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         // What was typed before a file was chosen as the kind is no longer shown.
+        let has_key = self.kind.has_account_key();
         let text_of_server = |input| match is_file {
             true => String::new(),
             false => text(input),
@@ -404,6 +407,7 @@ impl ConnectionForm {
         let typed = text(&self.host);
         let (host, port_of_host) = match typed.is_empty() {
             true if is_file => (Err("Choose a file."), None),
+            true if has_key => (Err("Enter the URI of the account."), None),
             true => (Err("Enter a server."), None),
             false => match self.connections.read(cx).server(self.kind, &typed) {
                 Ok((host, port)) => (Ok(host), port),
@@ -415,7 +419,10 @@ impl ConnectionForm {
             port.filter(|port| *port > 0)
         });
         let port = if is_file { Some(0) } else { port };
-        let user = text_of_server(&self.user);
+        let user = match has_key {
+            true => String::new(),
+            false => text_of_server(&self.user),
+        };
         // Spaces can be part of a password.
         let password = match is_file {
             true => SharedString::default(),
@@ -452,13 +459,16 @@ impl ConnectionForm {
         let errors = FieldErrors {
             host: host.as_ref().err().copied(),
             port: port.is_none().then_some("Enter 1 to 65535."),
-            user: (user.is_empty() && (needs_user(self.kind) || !password.is_empty()))
+            user: (user.is_empty() && (needs_user(self.kind) || !password.is_empty() && !has_key))
                 .then_some("Enter a user name."),
             // Without a user name that is what is missing, or nobody signs in.
             password: (password.is_empty()
                 && !keeps_password
-                && (needs_user(self.kind) || !user.is_empty()))
-            .then_some("Enter a password."),
+                && (needs_user(self.kind) || has_key || !user.is_empty()))
+            .then_some(match has_key {
+                true => "Enter a key of the account.",
+                false => "Enter a password.",
+            }),
             options: settings.err().map(SharedString::from),
         };
         let (Ok(host), Some(port), None, None, None) = (
@@ -638,14 +648,23 @@ impl ConnectionForm {
                 )
                 .child(field("Name", "connection-name", &self.name));
         }
+        let has_key = self.kind.has_account_key();
+        let (server, secret, keeps) = match has_key {
+            true => ("Account URI", "Key", "Leave empty to keep the saved key."),
+            false => (
+                "Server",
+                "Password",
+                "Leave empty to keep the saved password.",
+            ),
+        };
         let password = Input::new(&self.password)
             .id("connection-password")
-            .aria_label("Password")
+            .aria_label(secret)
             .mask_toggle();
         Form::new()
             .columns(4)
             .child(
-                field("Server", "connection-host", &self.host)
+                field(server, "connection-host", &self.host)
                     .col_span(if self.uses_dns() { 4 } else { 3 })
                     .when_some(errors.host, |field, error| field.error(error)),
             )
@@ -655,19 +674,19 @@ impl ConnectionForm {
                         .when_some(errors.port, |field, error| field.error(error)),
                 )
             })
-            .child(
-                field("User", "connection-user", &self.user)
-                    .col_span(2)
-                    .when_some(errors.user, |field, error| field.error(error)),
-            )
+            .when(!has_key, |form| {
+                form.child(
+                    field("User", "connection-user", &self.user)
+                        .col_span(2)
+                        .when_some(errors.user, |field, error| field.error(error)),
+                )
+            })
             .child(
                 Field::new()
-                    .label("Password")
+                    .label(secret)
                     .child(password)
-                    .col_span(2)
-                    .when(keeps_password, |field| {
-                        field.description("Leave empty to keep the saved password.")
-                    })
+                    .col_span(if has_key { 4 } else { 2 })
+                    .when(keeps_password, |field| field.description(keeps))
                     .when_some(errors.password, |field, error| field.error(error)),
             )
             .child(field("Database", "connection-database", &self.database).col_span(2))
@@ -696,6 +715,10 @@ impl ConnectionForm {
                             DatabaseKind::PostgreSql => {
                                 "Skips the identity check and accepts a server without encryption. \
                                  Only for a server and network you trust."
+                            }
+                            // The library accepts no other certificate without a check.
+                            DatabaseKind::CosmosDb => {
+                                "Only has an effect for an emulator on this computer."
                             }
                             _ => {
                                 "Skips the identity check. Only for a server and network you trust."
@@ -824,6 +847,12 @@ fn describe(kind: DatabaseKind, error: &DriverError) -> (&'static str, SharedStr
         ErrorKind::Connect | ErrorKind::Authentication if kind == DatabaseKind::MongoDb => {
             // The driver knows more about the reason and says it already.
             ""
+        }
+        ErrorKind::Connect if kind.has_account_key() => {
+            " Check the URI, your network and the firewall of the account."
+        }
+        ErrorKind::Authentication if kind.has_account_key() => {
+            " Copy it again from Keys in the Azure portal."
         }
         ErrorKind::Connect => " Check the server name, the port and your network.",
         ErrorKind::Authentication => " Check the user name, the password and the database.",

@@ -58,6 +58,9 @@ pub struct About {
     pub connection: Option<SavedConnection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// The container, for a database whose queries do not name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -437,6 +440,7 @@ fn from_texts(texts: &mut [TextFile]) -> List {
                 file: None,
                 connection: None,
                 database: None,
+                table: None,
             },
             text: Some(text.name.clone()),
         });
@@ -577,6 +581,7 @@ mod tests {
                 file: None,
                 connection: None,
                 database: None,
+                table: None,
             },
             text: Rope::from(text),
             revision: 1,

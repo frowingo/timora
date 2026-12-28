@@ -11,6 +11,7 @@ pub fn connection(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::SqlServer => icon(include_bytes!("../icons/sql-server.svg")),
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/mongodb.svg")),
+        DatabaseKind::CosmosDb => icon(include_bytes!("../icons/cosmos-db.svg")),
         DatabaseKind::PostgreSql => icon(include_bytes!("../icons/postgresql.svg")),
         DatabaseKind::Sqlite => icon(include_bytes!("../icons/sqlite.svg")),
         DatabaseKind::MySql => icon(include_bytes!("../icons/mysql.svg")),
@@ -44,6 +45,7 @@ pub fn object(folder: Folder) -> Icon {
     match folder {
         Folder::Tables | Folder::ExternalDataSources => table(DatabaseKind::SqlServer),
         Folder::Collections => table(DatabaseKind::MongoDb),
+        Folder::Containers => container(),
         Folder::Views | Folder::MaterializedViews => icon(include_bytes!("../icons/view.svg")),
         Folder::Columns | Folder::Fields | Folder::Parameters => {
             icon(include_bytes!("../icons/column.svg"))
@@ -69,10 +71,15 @@ pub fn key() -> Icon {
     icon(include_bytes!("../icons/key.svg"))
 }
 
+pub fn container() -> Icon {
+    icon(include_bytes!("../icons/container.svg"))
+}
+
 /// The icon of a table or a collection.
 pub fn table(kind: DatabaseKind) -> Icon {
     match kind {
         DatabaseKind::MongoDb => icon(include_bytes!("../icons/collection.svg")),
+        DatabaseKind::CosmosDb => container(),
         _ => icon(include_bytes!("../icons/table.svg")),
     }
 }

@@ -42,6 +42,9 @@ impl Driver for MySql {
             default_schema: None,
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 

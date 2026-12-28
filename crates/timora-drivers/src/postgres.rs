@@ -39,6 +39,9 @@ impl Driver for PostgreSql {
             default_schema: Some(catalog::DEFAULT_SCHEMA),
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 

@@ -80,7 +80,7 @@ impl SavedConnection {
 
     /// Whether there is a password for it in the keychain.
     pub fn has_password(&self) -> bool {
-        !self.user.is_empty()
+        self.kind.has_account_key() || !self.user.is_empty()
     }
 
     pub fn options(self, password: SecretString) -> ConnectionOptions {

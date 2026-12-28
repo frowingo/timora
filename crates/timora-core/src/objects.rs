@@ -6,6 +6,7 @@
 pub enum Folder {
     Tables,
     Collections,
+    Containers,
     Views,
     Synonyms,
     Programmability,
@@ -61,6 +62,7 @@ impl Folder {
         match self {
             Self::Tables => "Tables",
             Self::Collections => "Collections",
+            Self::Containers => "Containers",
             Self::Views => "Views",
             Self::Synonyms => "Synonyms",
             Self::Programmability => "Programmability",
@@ -115,7 +117,7 @@ impl Folder {
     /// Its objects are listed with [`list_tables`](crate::Connection::list_tables),
     /// and their rows can be counted and edited.
     pub fn has_tables(self) -> bool {
-        matches!(self, Self::Tables | Self::Collections)
+        matches!(self, Self::Tables | Self::Collections | Self::Containers)
     }
 
     /// Its objects have rows to look at.

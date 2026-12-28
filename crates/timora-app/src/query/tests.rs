@@ -15,6 +15,7 @@ use crate::{
     testing::{Setup, Ui, click_at, container},
 };
 
+mod cosmos;
 mod edit;
 mod mongo;
 mod past;

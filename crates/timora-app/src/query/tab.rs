@@ -26,6 +26,7 @@ use timora_core::{
 
 use super::{
     CancelQuery, Place, RunQuery,
+    container::Containers,
     document::Document,
     export_all::{FullExport, Sent},
     highlight,
@@ -51,6 +52,7 @@ pub struct QueryTab {
     pub(super) target: Option<Target>,
     /// The databases of the server, once they are known.
     databases: Vec<SharedString>,
+    pub(super) containers: Option<Containers>,
     /// Open from the first run, or from choosing a connection, until the tab
     /// closes. Temporary tables and transactions live as long.
     pub(super) link: Option<Link>,
@@ -82,6 +84,8 @@ pub(super) struct Target {
     pub connection: SavedConnection,
     /// `None` until the server has said which one it uses.
     pub database: Option<SharedString>,
+    /// The one that queries are for, if they do not name it themselves.
+    pub table: Option<SharedString>,
 }
 
 /// What another tab takes over from this one.
@@ -97,6 +101,7 @@ impl Origin {
             target: Some(Target {
                 connection,
                 database: Some(database),
+                table: None,
             }),
             databases: Vec::new(),
         }
@@ -109,7 +114,7 @@ pub(super) struct Link {
     /// `None` while the password is being read.
     pub(super) session: Option<Session>,
     connecting: Option<RequestHandle>,
-    connected: bool,
+    pub(super) connected: bool,
     reach: Reach,
     listing: Option<Listing>,
     /// The change to another database. No query may start before it is done.
@@ -132,7 +137,7 @@ enum Listing {
 
 /// Why the session before this one ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Replaced {
+pub(super) enum Replaced {
     Lost,
     /// The user chose another database, which needs another session here.
     Left,
@@ -140,10 +145,9 @@ enum Replaced {
 
 impl Replaced {
     /// For when there is no new session.
-    fn gone(self, kind: Kind) -> &'static str {
+    fn gone(self, has_state: bool) -> &'static str {
         match self {
-            // There a session has nothing of its own.
-            _ if kind == Kind::MongoDb => "The last connection was lost.",
+            _ if !has_state => "The last connection was lost.",
             Self::Lost => {
                 "The last session was lost. Its temporary tables and open transactions are gone."
             }
@@ -154,9 +158,9 @@ impl Replaced {
         }
     }
 
-    fn replaced(self, kind: Kind) -> &'static str {
+    fn replaced(self, has_state: bool) -> &'static str {
         match self {
-            _ if kind == Kind::MongoDb => "The connection was lost and opened again.",
+            _ if !has_state => "The connection was lost and opened again.",
             Self::Lost => {
                 "The connection was lost and opened again. Temporary tables and open transactions \
                  are gone."
@@ -246,6 +250,7 @@ impl QueryTab {
             output,
             target,
             databases,
+            containers: None,
             link: None,
             run: None,
             sent: None,
@@ -290,6 +295,7 @@ impl QueryTab {
                 self.target = Some(Target {
                     connection,
                     database,
+                    table: query.table.map(SharedString::from),
                 });
             }
             None => {
@@ -313,6 +319,13 @@ impl QueryTab {
         self.sent = None;
         self.target = None;
         self.databases.clear();
+        self.containers = None;
+    }
+
+    /// A session has something of its own that ends with it.
+    fn has_state(&self) -> bool {
+        let target = self.target.as_ref();
+        target.is_none_or(|target| !target.connection.kind.has_documents())
     }
 
     pub fn origin(&self) -> Origin {
@@ -339,6 +352,7 @@ impl QueryTab {
         let same_place = |target: &Target| {
             target.connection.id == query.connection
                 && target.database.as_deref() == query.database.as_deref()
+                && target.table.as_deref() == query.table.as_deref()
         };
         self.target.as_ref().is_some_and(same_place)
             && text.len() == query.text.len()
@@ -442,6 +456,9 @@ impl QueryTab {
         let hint = match &self.target {
             None => Some("Choose a connection to run this query on."),
             Some(_) if text.trim().is_empty() => Some("There is no query to run."),
+            Some(target) if target.table.is_none() && self.needs_container(cx) => {
+                Some("Choose a container to run this query on.")
+            }
             Some(_) => None,
         };
         if let Some(hint) = hint {
@@ -452,10 +469,12 @@ impl QueryTab {
 
         if let Some(target) = &self.target {
             let database = target.database.as_ref().map(ToString::to_string);
+            let table = target.table.as_ref().map(ToString::to_string);
             cx.emit(TabEvent::Ran(PastQuery::new(
                 text.clone(),
                 &target.connection,
                 database,
+                table,
             )));
         }
         self.document.has_run();
@@ -491,10 +510,12 @@ impl QueryTab {
     fn sending(&self, text: String) -> Sent {
         let target = self.target.as_ref();
         let database = target.and_then(|target| target.database.as_ref());
+        let table = target.and_then(|target| target.table.as_ref());
         Sent {
             kind: target.map_or(DatabaseKind::SqlServer, |target| target.connection.kind),
             text,
             database: database.map(ToString::to_string),
+            table: table.map(ToString::to_string),
         }
     }
 
@@ -515,7 +536,7 @@ impl QueryTab {
             // The server has not seen the query, so there is nothing to wait for.
             _ => {
                 if let Some(replaced) = self.link.take().and_then(|link| link.replaces) {
-                    self.notice = Some(Notice::Reset(replaced.gone(self.query_kind())));
+                    self.notice = Some(Notice::Reset(replaced.gone(self.has_state())));
                 }
                 self.adopt_details(cx);
                 self.finish(Err(DriverError::cancelled()), cx);
@@ -577,10 +598,15 @@ impl QueryTab {
             .map(SharedString::from);
         // Another choice of the user stays, as long as it is the same server.
         if !same_place || self.link.is_none() && target.database == default {
-            target.database = saved.database.as_deref().map(SharedString::from);
+            let database = saved.database.as_deref().map(SharedString::from);
+            if !same_place || target.database != database {
+                target.table = None;
+            }
+            target.database = database;
         }
         if !same_place {
             self.databases.clear();
+            self.containers = None;
         }
         target.connection = saved;
         cx.notify();
@@ -601,9 +627,7 @@ impl QueryTab {
             return;
         }
         let text = "The connection was deleted.";
-        self.link = None;
-        self.target = None;
-        self.databases.clear();
+        self.leave_connection();
         self.notice = Some(Notice::Hint(text.into()));
         if self.run.is_some() {
             self.finish(Err(DriverError::new(ErrorKind::Cancelled, text)), cx);
@@ -624,8 +648,10 @@ impl QueryTab {
         self.target = Some(Target {
             database: saved.database.as_deref().map(SharedString::from),
             connection: saved,
+            table: None,
         });
         self.databases.clear();
+        self.containers = None;
         self.notice = None;
         self.set_kind(self.document.kind, cx);
         // Now rather than at the first run, to offer the databases.
@@ -647,7 +673,10 @@ impl QueryTab {
         }
         self.notice = None;
         match &mut self.link {
-            None => target.database = Some(name.clone()),
+            None => {
+                target.database = Some(name.clone());
+                target.table = None;
+            }
             Some(link) if matches!(link.reach, Reach::Database { .. }) => {
                 // A session that never ran anything has nothing to lose.
                 let replaces = link.used.then_some(Replaced::Left);
@@ -664,11 +693,18 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn connect(&mut self, replaces: Option<Replaced>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn connect(
+        &mut self,
+        replaces: Option<Replaced>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(target) = &self.target else {
             return;
         };
         self.sent = None;
+        self.containers
+            .take_if(|containers| containers.is_loading());
         let mut saved = target.connection.clone();
         saved.database = target.database.as_ref().map(ToString::to_string);
         let opening = self
@@ -738,7 +774,14 @@ impl QueryTab {
             link.listing
                 .take_if(|listing| matches!(listing, Listing::Here(_)));
             link.used = true;
-            run.request = Some(session.run_query(QueryRequest::new(run.text.clone())));
+            self.containers
+                .take_if(|containers| containers.is_loading());
+            let table = self.target.as_ref();
+            let table = table.and_then(|target| target.table.as_ref());
+            run.request = Some(session.run_query(QueryRequest {
+                table: table.map(ToString::to_string),
+                ..QueryRequest::new(run.text.clone())
+            }));
         }
     }
 
@@ -746,8 +789,12 @@ impl QueryTab {
         let answers = |request: &mut RequestHandle| request.id() == event.request;
         let result = match event.kind {
             EventKind::DatabaseChanged(name) => {
-                if let Some(target) = &mut self.target {
-                    target.database = Some(name.into());
+                let name = SharedString::from(name);
+                if let Some(target) = &mut self.target
+                    && target.database.as_ref() != Some(&name)
+                {
+                    target.database = Some(name);
+                    target.table = None;
                 }
                 cx.notify();
                 return;
@@ -764,6 +811,9 @@ impl QueryTab {
             EventKind::Finished(result) => result,
         };
 
+        if self.receive_containers(event.request, &result, cx) {
+            return;
+        }
         let Some(link) = &mut self.link else {
             return;
         };
@@ -775,8 +825,7 @@ impl QueryTab {
                         link.reach = reach;
                     }
                     if let Some(replaced) = link.replaces {
-                        let kind = self.query_kind();
-                        self.notice = Some(Notice::Reset(replaced.replaced(kind)));
+                        self.notice = Some(Notice::Reset(replaced.replaced(self.has_state())));
                     }
                     if let Some(run) = &self.run {
                         self.sent = Some(self.sending(run.text.clone()));
@@ -809,6 +858,7 @@ impl QueryTab {
             if let Ok(Answer::Databases(names)) = result {
                 self.databases = names.into_iter().map(SharedString::from).collect();
             }
+            self.list_containers(cx);
             cx.notify();
             return;
         } else if let Some(run) = &mut self.run
@@ -851,6 +901,7 @@ impl QueryTab {
     }
 
     pub(super) fn list_databases(&mut self, cx: &mut Context<Self>) {
+        self.list_containers(cx);
         let is_running = self.is_running();
         if let (Some(link), Some(target)) = (&mut self.link, &self.target)
             && let Some(session) = &link.session
@@ -918,7 +969,7 @@ impl QueryTab {
         // This takes the place of the notice about the lost session.
         if let Some(replaced) = replaces {
             problem.message =
-                format!("{} {}", problem.message, replaced.gone(self.query_kind())).into();
+                format!("{} {}", problem.message, replaced.gone(self.has_state())).into();
         }
         self.notice = Some(Notice::Problem(problem));
         self.adopt_details(cx);
@@ -932,7 +983,7 @@ impl QueryTab {
     /// is on another server, and the user should start it.
     fn replace_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.changed(cx).is_some();
-        let has_state = self.query_kind() != Kind::MongoDb;
+        let has_state = self.has_state();
         let Some(link) = self.link.take() else {
             return;
         };
@@ -1014,6 +1065,9 @@ impl QueryTab {
             .child(self.render_connection_menu(cx))
             .when_some(self.target.as_ref(), |this, target| {
                 this.child(self.render_database_menu(target, cx))
+                    .when(self.needs_container(cx), |this| {
+                        this.child(self.render_container_menu(target, cx))
+                    })
             })
     }
 
@@ -1033,10 +1087,10 @@ impl QueryTab {
 
     fn render_database_menu(&self, target: &Target, cx: &mut Context<Self>) -> impl IntoElement {
         let label = target.database.clone();
-        let label = label.unwrap_or_else(|| match self.query_kind() {
+        let label = label.unwrap_or_else(|| match target.connection.kind.has_documents() {
             // Nothing runs without one there.
-            Kind::MongoDb => "Choose database".into(),
-            _ => "Default database".into(),
+            true => "Choose database".into(),
+            false => "Default database".into(),
         });
         let busy = |link: &Link| link.switching.is_some() || !link.connected;
         let tab = cx.weak_entity();
@@ -1056,7 +1110,7 @@ impl QueryTab {
         let title = "Old details in use";
         let mut message =
             format!("This connection was changed, but this tab still runs on {place}.");
-        if self.query_kind() != Kind::MongoDb {
+        if self.has_state() {
             message.push_str(
                 " Reconnecting ends its session, with its temporary tables and open transactions.",
             );
@@ -1221,7 +1275,7 @@ pub(super) fn scrolling(menu: PopupMenu) -> PopupMenu {
     menu.scrollable(true).max_h(px(400.)).max_w(px(400.))
 }
 
-fn choice(
+pub(super) fn choice(
     tab: WeakEntity<QueryTab>,
     label: SharedString,
     current: bool,

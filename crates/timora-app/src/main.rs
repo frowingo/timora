@@ -21,7 +21,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, component::TitleBar, px, size};
 
 use timora_core::DriverRuntime;
-use timora_drivers::{MongoDb, MySql, PostgreSql, SqlServer, Sqlite};
+use timora_drivers::{CosmosDb, MongoDb, MySql, PostgreSql, SqlServer, Sqlite};
 
 use crate::{
     connections::{ConnectionFile, Connections, Keychain},
@@ -57,6 +57,7 @@ fn main() -> std::io::Result<()> {
                         Arc::new(PostgreSql),
                         Arc::new(MySql),
                         Arc::new(Sqlite),
+                        Arc::new(CosmosDb),
                     ],
                     cx,
                 )

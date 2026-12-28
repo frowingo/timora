@@ -24,8 +24,8 @@ use gpui_kit::{
     px, rems,
 };
 use timora_core::{
-    Answer, Comparison, DatabaseKind, DriverError, EditableRows, Event, EventKind, Filter,
-    RequestHandle, RowChange, RowChanges, RowCount, RowsRequest, Saved, Session, Table,
+    Answer, Comparison, DriverError, EditableRows, Event, EventKind, Filter, RequestHandle,
+    RowChange, RowChanges, RowCount, RowsRequest, Saved, Session, Table,
 };
 use tokio::sync::oneshot;
 
@@ -565,8 +565,8 @@ impl TableTab {
         cx.notify();
     }
 
-    fn is_mongodb(&self) -> bool {
-        self.shown.connection.kind == DatabaseKind::MongoDb
+    fn has_documents(&self) -> bool {
+        self.shown.connection.kind.has_documents()
     }
 
     fn render_reload(&self, disabled: bool, cx: &mut Context<Self>) -> Button {
@@ -609,7 +609,7 @@ impl TableTab {
             _ => Vec::new(),
         };
         let chosen = column.clone();
-        let everything = match self.is_mongodb() {
+        let everything = match self.has_documents() {
             true => "All documents",
             false => "All rows",
         };
@@ -731,7 +731,7 @@ impl TableTab {
                     .small()
                     .ghost()
                     .icon(IconName::Plus)
-                    .label(match self.is_mongodb() {
+                    .label(match self.has_documents() {
                         true => "Add Document",
                         false => "Add Row",
                     })
@@ -805,7 +805,7 @@ impl TableTab {
         let Content::Rows(table) = &self.content else {
             return None;
         };
-        let items = match self.is_mongodb() {
+        let items = match self.has_documents() {
             true => Items::Documents,
             false => Items::Rows,
         };

@@ -32,7 +32,7 @@ impl DesignTable {
     }
 
     fn header(&self, index: usize) -> &'static str {
-        let documents = self.kind == DatabaseKind::MongoDb;
+        let documents = self.kind.has_documents();
         match index {
             NAME => "Name",
             TYPE => "Type",

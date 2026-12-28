@@ -37,6 +37,9 @@ impl Driver for FakeDriver {
             default_schema: None,
             estimated_row_counts: false,
             query_language: QueryLanguage::MongoDb,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 
