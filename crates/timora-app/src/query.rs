@@ -1,6 +1,7 @@
 //! Open queries, in tabs.
 
 mod closing;
+mod columns;
 mod container;
 mod document;
 mod export;

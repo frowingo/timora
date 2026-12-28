@@ -34,6 +34,7 @@ simple queries without the app ever freezing.
 - [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
 - [x] Copy cells and rows from a result
 - [x] Select rows with Shift from any cell, in a result and in "Edit Data"
+- [x] A cursor on every line up to a click with Shift and Option
 - [x] Export all rows of a result to Excel or CSV, also past the row limit
 - [x] Highlight T-SQL, also while a statement is unfinished
 - [x] Keep open tabs, so they are there again at the next start. Quitting does not

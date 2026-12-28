@@ -450,6 +450,16 @@ is kept of it.
   language of the connection of its tab; without a connection the text decides. See
   [decision 11](decisions/0011-kinds-of-text.md).
 
+### A cursor on every line
+
+A click with Shift and Option (Alt) in the editor puts a cursor on every line from
+the cursor to there. The kit does this only for a drag, so `query/columns.rs` notices
+the press before the editor does and sets all cursors when the button goes up. It
+gives them to `set_selections` at once: `add_selection` looks at all others each time.
+From the end of a line to the end of another it is the end of every line. Otherwise it
+is the same columns of every line, or the end of one that is too short.
+A test types with 10,000 cursors and prints how long that takes.
+
 ### Documents
 
 A result of documents is a table or formatted JSON (`query/json_view.rs`), and the

@@ -26,6 +26,7 @@ use timora_core::{
 
 use super::{
     CancelQuery, Place, RunQuery,
+    columns::Columns,
     container::Containers,
     document::Document,
     export_all::{FullExport, Sent},
@@ -46,6 +47,7 @@ pub struct QueryTab {
     /// was free.
     pub(super) named: Option<(&'static str, usize)>,
     pub(super) editor: Entity<EditorState>,
+    columns: Columns,
     pub(super) document: Document,
     pub(super) output: Entity<Output>,
     pub(super) connections: Entity<Connections>,
@@ -246,6 +248,7 @@ impl QueryTab {
             number,
             named: None,
             editor,
+            columns: Columns::default(),
             document: Document::new(),
             output,
             target,
@@ -1308,6 +1311,12 @@ impl Render for QueryTab {
             .capture_action(
                 cx.listener(|this, _: &Paste, window, cx| this.before_paste(window, cx)),
             )
+            .capture_any_mouse_down(cx.listener(|this, event, _, cx| {
+                this.columns.press(event, this.editor.read(cx));
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event, _, cx| {
+                this.columns.release(event, &this.editor, cx);
+            }))
             .child(editor);
         let is_query = self.document.kind.is_query();
         let toolbar = h_flex()
