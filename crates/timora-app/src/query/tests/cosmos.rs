@@ -1,10 +1,6 @@
 //! The whole way to the emulator of Azure Cosmos DB.
 
-use azure_data_cosmos::{
-    AccountReference, CosmosClient, RoutingStrategy,
-    models::{ContainerProperties, PartitionKeyDefinition},
-    options::BinaryEncodingOptions,
-};
+use azure_data_cosmos::models::{ContainerProperties, PartitionKeyDefinition};
 use timora_core::ConnectionOptions;
 use timora_drivers::CosmosDb;
 
@@ -13,15 +9,7 @@ use crate::testing::cosmos_container;
 
 /// Two containers, and this many orders in one of them.
 async fn create_shop(server: &ConnectionOptions, name: &str, orders: usize) {
-    let account = AccountReference::with_authentication_key(
-        format!("{}:{}/", server.host, server.port).parse().unwrap(),
-        server.password.expose_secret().to_owned(),
-    );
-    let client = CosmosClient::builder()
-        .with_binary_encoding_options(BinaryEncodingOptions::new().with_enabled(false))
-        .build(account, RoutingStrategy::PreferredRegions(Vec::new()))
-        .await
-        .unwrap();
+    let client = cosmos_container::client(server).await;
     client.create_database(name, None).await.unwrap();
     let database = client.database_client(name);
     for container in ["customers", "orders"] {

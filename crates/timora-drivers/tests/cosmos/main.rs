@@ -11,14 +11,11 @@ mod container;
 use std::{sync::Arc, time::Duration};
 
 use azure_data_cosmos::{
-    AccountReference, CosmosClient, RoutingStrategy,
     clients::ContainerClient,
     models::{ContainerProperties, PartitionKeyDefinition, UniqueKey, UniqueKeyPolicy},
-    options::BinaryEncodingOptions,
 };
 use container::server;
 use futures_util::{StreamExt as _, stream};
-use secrecy::ExposeSecret as _;
 use serde_json::{json, value::RawValue};
 use timora_core::{
     Answer, ConnectionOptions, Document, DriverError, DriverRuntime, ErrorKind, EventKind, Events,
@@ -138,15 +135,7 @@ impl Outcome {
 
 /// Creates a database with the container `orders`, partitioned by `customer`.
 async fn create(server: &ConnectionOptions, name: &str) -> ContainerClient {
-    let account = AccountReference::with_authentication_key(
-        format!("{}:{}/", server.host, server.port).parse().unwrap(),
-        server.password.expose_secret().to_owned(),
-    );
-    let client = CosmosClient::builder()
-        .with_binary_encoding_options(BinaryEncodingOptions::new().with_enabled(false))
-        .build(account, RoutingStrategy::PreferredRegions(Vec::new()))
-        .await
-        .unwrap();
+    let client = container::client(server).await;
     client.create_database(name, None).await.unwrap();
     let database = client.database_client(name);
     let key: UniqueKey = serde_json::from_value(json!({ "paths": ["/number"] })).unwrap();

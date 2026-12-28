@@ -8,6 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azure_data_cosmos::{
+    AccountReference, CosmosClient, CosmosRuntime, RoutingStrategy,
+    options::{BinaryEncodingOptions, ConnectionPoolOptions},
+};
+use secrecy::ExposeSecret as _;
 use timora_core::{ConnectionOptions, Driver, DriverError, ErrorKind, MongoDbSettings};
 use timora_drivers::CosmosDb;
 use tokio::{sync::OnceCell, time::sleep};
@@ -52,6 +57,22 @@ pub fn options(host: &str, port: u16) -> ConnectionOptions {
         trust_server_certificate: false,
         mongodb: MongoDbSettings::default(),
     }
+}
+
+/// A client to create data with. It speaks HTTP/1.1 for the same reason as the driver.
+pub async fn client(server: &ConnectionOptions) -> CosmosClient {
+    let pool = ConnectionPoolOptions::builder().with_is_http2_allowed(false);
+    let runtime = CosmosRuntime::builder().with_connection_pool(pool.build().unwrap());
+    let account = AccountReference::with_authentication_key(
+        format!("{}:{}/", server.host, server.port).parse().unwrap(),
+        server.password.expose_secret().to_owned(),
+    );
+    CosmosClient::builder()
+        .with_runtime(runtime.build().await.unwrap())
+        .with_binary_encoding_options(BinaryEncodingOptions::new().with_enabled(false))
+        .build(account, RoutingStrategy::PreferredRegions(Vec::new()))
+        .await
+        .unwrap()
 }
 
 async fn start() -> Started {
