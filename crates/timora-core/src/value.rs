@@ -52,6 +52,30 @@ impl Value {
         size_of::<Self>() + inside
     }
 
+    /// Only the start, if it is a text or bytes with more than `limit` bytes. For drivers
+    /// whose library loads each value whole.
+    pub fn cut_to(mut self, limit: usize) -> Self {
+        let size = match &mut self {
+            Self::Text(text) if text.len() > limit => {
+                let size = text.len();
+                text.truncate(text.floor_char_boundary(limit));
+                text.shrink_to_fit();
+                size
+            }
+            Self::Bytes(bytes) if bytes.len() > limit => {
+                let size = bytes.len();
+                bytes.truncate(limit);
+                bytes.shrink_to_fit();
+                size
+            }
+            _ => return self,
+        };
+        Self::Cut {
+            start: Box::new(self),
+            size: size as u64,
+        }
+    }
+
     /// The value in Extended JSON on one line, so that every type of a document
     /// can be read back.
     pub fn to_json(&self) -> String {

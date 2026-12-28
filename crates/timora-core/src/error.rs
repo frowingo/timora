@@ -94,6 +94,14 @@ impl DriverError {
         )
     }
 
+    /// A value of which only the start was loaded.
+    pub fn too_long_to_change() -> Self {
+        Self::new(
+            ErrorKind::Server,
+            "A value is too long to be changed here. Change it with a query.",
+        )
+    }
+
     pub fn unsupported(feature: &str) -> Self {
         Self::new(
             ErrorKind::Unsupported,

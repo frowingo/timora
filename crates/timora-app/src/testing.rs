@@ -42,6 +42,8 @@ use crate::{
 pub mod container;
 #[path = "../../timora-drivers/tests/mongo/container.rs"]
 pub mod mongo_container;
+#[path = "../../timora-drivers/tests/postgres/container.rs"]
+pub mod postgres_container;
 
 /// Longer than the driver waits for a server.
 const PATIENCE: Duration = Duration::from_secs(20);

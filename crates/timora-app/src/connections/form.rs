@@ -248,7 +248,7 @@ impl ConnectionForm {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if !text.is_some_and(|text| self.fill_from(&text, window, cx)) {
             let text = "There is no connection string to paste. Copy one first. It starts like \
-                        this: Server=…;Database=… or mongodb://…";
+                        this: Server=…;Database=…, mongodb://… or postgresql://…";
             self.pasted = Some(Pasted::Refused(text.into()));
             cx.notify();
         }
@@ -605,9 +605,16 @@ impl ConnectionForm {
                 form.child(
                     Field::new()
                         .col_span(4)
-                        .description(
-                            "Skips the identity check. Only for a server and network you trust.",
-                        )
+                        .description(match self.kind {
+                            // Many have no encryption at all, which others always have.
+                            DatabaseKind::PostgreSql => {
+                                "Skips the identity check and accepts a server without encryption. \
+                                 Only for a server and network you trust."
+                            }
+                            _ => {
+                                "Skips the identity check. Only for a server and network you trust."
+                            }
+                        })
                         .child(
                             Checkbox::new("connection-trust")
                                 .label("Trust server certificate")

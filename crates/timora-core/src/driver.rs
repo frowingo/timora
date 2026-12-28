@@ -14,6 +14,10 @@ pub const DEFAULT_ROW_LIMIT: usize = 1_000;
 /// is as much as a tab can show.
 pub const DEFAULT_VALUE_LIMIT: usize = 10 * 1024 * 1024;
 
+/// The most of one value that is loaded to edit it, in bytes. It is more than the
+/// interface lets the user edit, so that a value that was cut is never written back.
+pub const EDIT_VALUE_LIMIT: usize = 2 * 1024 * 1024;
+
 /// The most memory for all rows of a query. Without it 1,000 rows could still be
 /// many gigabytes.
 pub const DEFAULT_SIZE_LIMIT: usize = 256 * 1024 * 1024;

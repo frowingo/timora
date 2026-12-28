@@ -19,9 +19,9 @@ use futures_util::StreamExt;
 use tiberius::{Client, QueryItem, error::Error};
 use timora_core::{
     Capabilities, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
-    DatabaseKind, DbObject, Driver, DriverError, EditableRows, ErrorKind, Folder, FolderParent,
-    Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row, RowChanges, RowsRequest,
-    Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
+    DatabaseKind, DbObject, Driver, DriverError, EDIT_VALUE_LIMIT, EditableRows, ErrorKind, Folder,
+    FolderParent, Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row, RowChanges,
+    RowsRequest, Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{compat::Compat, sync::CancellationToken};
@@ -281,10 +281,6 @@ impl Connection for SqlServerConnection {
         ))
     }
 }
-
-/// The most of one value that is loaded to edit it, in bytes. It is more than the
-/// interface lets the user edit, so that a value that was cut is never written back.
-const EDIT_VALUE_LIMIT: usize = 2 * 1024 * 1024;
 
 /// How long a change waits for others that hold the same row.
 const LOCK_TIMEOUT: &str = "SET LOCK_TIMEOUT 15000";

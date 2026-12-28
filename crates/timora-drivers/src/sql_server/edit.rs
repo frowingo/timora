@@ -404,10 +404,7 @@ fn text(value: &Value) -> Result<String, DriverError> {
         }
         // Whether it still is the same cannot be checked.
         Value::Cut { .. } => {
-            return Err(DriverError::new(
-                ErrorKind::Server,
-                "A value is too long to be changed here. Change it with a query.",
-            ));
+            return Err(DriverError::too_long_to_change());
         }
     })
 }
