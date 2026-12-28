@@ -168,7 +168,7 @@ to them and the one from the connection.
 
 The text goes to the service as it is, without a `;` at the end, and to the container that
 is chosen above it (`query/container.rs`). A result is documents, or a table with the column
-`value` if its first item is not an object. See [decision 22](decisions/0022-cosmos-db.md).
+`value` if its first item is not an object. See [decision 23](decisions/0023-cosmos-db.md).
 
 ### Scripts for SQLite
 

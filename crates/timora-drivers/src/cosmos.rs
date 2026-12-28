@@ -1,5 +1,5 @@
 //! Azure Cosmos DB with its own API, "for NoSQL", through the official library. It only
-//! reads. See `docs/decisions/0022-cosmos-db.md`.
+//! reads. See `docs/decisions/0023-cosmos-db.md`.
 
 mod address;
 mod connect;

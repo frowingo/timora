@@ -1,4 +1,4 @@
-# 22. Azure Cosmos DB through Microsoft's library, read only
+# 23. Azure Cosmos DB through Microsoft's library, read only
 
 Date: 2026-12-28. Status: accepted.
 
@@ -44,6 +44,9 @@ the query fails, and the next one simply works, so nothing is reset.
   on this computer. "Trust server certificate" does nothing for other addresses.
 - It is told to use HTTP/1.1. It would try HTTP/2 first, and against a server or proxy
   without it, falling back depends on timing: connecting failed now and then in the tests.
+- A prebuilt library of Microsoft for planning queries (`libqueryplaninterop`) is copied next
+  to the build. It belongs to an internal feature that is off: Timora does not link or load
+  it, and it does not have to be in the packaged app.
 - Once per start it asks `169.254.169.254` whether it runs on a machine in Azure. That
   address never leaves the local network and nothing about the user is sent. It cannot be
   turned off, and can delay the first connection by two seconds.

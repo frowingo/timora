@@ -97,7 +97,7 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 - [x] Driver for the NoSQL API: connect with a key or a connection string, browse, query
   one container, show the request units, export. Read only. See
-  `docs/decisions/0022-cosmos-db.md`
+  `docs/decisions/0023-cosmos-db.md`
 - [ ] Check it on a real account: the key, the firewall, the units, a container with
   several partitions
 

@@ -32,7 +32,7 @@ mongodb = { version = "3.11", default-features = false, features = [
     "rustls-tls",
 ] }
 
-# See docs/decisions/0022-cosmos-db.md. `control_plane` lists databases and containers.
+# See docs/decisions/0023-cosmos-db.md. `control_plane` lists databases and containers.
 azure_data_cosmos = { version = "1.1.2", default-features = false, features = [
     "control_plane",
     "hmac_rust",
