@@ -1,12 +1,16 @@
 use gpui_kit::Entity;
 use timora_core::LineState;
-use timora_drivers::{MongoDb, PostgreSql};
+use timora_drivers::{MongoDb, PostgreSql, Sqlite};
 
 use super::*;
 
 fn open(setup: &Setup, cx: &mut TestAppContext) -> (Entity<Connections>, Ui) {
-    let drivers: Vec<Arc<dyn Driver>> =
-        vec![Arc::new(SqlServer), Arc::new(MongoDb), Arc::new(PostgreSql)];
+    let drivers: Vec<Arc<dyn Driver>> = vec![
+        Arc::new(SqlServer),
+        Arc::new(MongoDb),
+        Arc::new(PostgreSql),
+        Arc::new(Sqlite),
+    ];
     let connections = setup.connections_with(drivers, cx);
     let ui = Ui::open(connections.clone(), cx);
     ui.click("add-connection", cx);
@@ -57,7 +61,7 @@ fn the_port_follows_the_database(cx: &mut TestAppContext) {
     assert_eq!(port.as_deref(), Some("5432"));
 }
 
-/// Both have SQL, but not the same.
+/// They have SQL, but not the same.
 #[gpui_kit::test]
 fn each_database_has_its_own_colours(cx: &mut TestAppContext) {
     let (connections, _) = open(&Setup::new(), cx);
@@ -69,10 +73,9 @@ fn each_database_has_its_own_colours(cx: &mut TestAppContext) {
     };
     // The text between the dollars goes on in the next line.
     assert_eq!(after(None, cx), LineState::default());
-    assert_eq!(
-        after(Some(DatabaseKind::SqlServer), cx),
-        LineState::default()
-    );
+    for kind in [DatabaseKind::SqlServer, DatabaseKind::Sqlite] {
+        assert_eq!(after(Some(kind), cx), LineState::default());
+    }
     assert_ne!(
         after(Some(DatabaseKind::PostgreSql), cx),
         LineState::default()

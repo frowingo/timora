@@ -523,3 +523,4 @@ fn the_server_can_be_written_as_in_other_tools(cx: &mut TestAppContext) {
 
 mod mongo;
 mod postgres;
+mod sqlite;

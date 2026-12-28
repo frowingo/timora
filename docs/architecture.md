@@ -86,7 +86,8 @@ Server driver reads on and drops the rows. Stopping the query instead would
 skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
 it ends or the user cancels it. MongoDB runs no statement with side effects, so its
-driver closes the cursor at the limit.
+driver closes the cursor at the limit. SQLite says which statements only read, and those end at the
+limit too.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
@@ -98,7 +99,9 @@ The number of rows says nothing about memory: one value can have 2 GB. See
 
 - `QueryRequest::value_limit`: a longer value arrives as `Value::Cut`, with its start
   and its whole size. The SQL Server driver never holds the rest in memory. A document
-  of MongoDB has at most 16 MB, so nothing in it is cut.
+  of MongoDB has at most 16 MB, so nothing in it is cut. SQLite copies only the start. The
+  library for PostgreSQL loads each value whole, so there the rest is dropped after its row
+  arrived (`Value::cut_to`).
 - `QueryRequest::size_limit`: `QueryOutput` adds up what the rows take in memory. Past it
   the result ends as at the row limit, with `SizeLimitReached`.
 - A batch is sent after 4 MB even if it is not full.
@@ -155,6 +158,11 @@ the user chooses above it; `db.getSiblingDB("other")` names another one.
 If the user may not list all databases, the explorer shows those the server names
 to them and the one from the connection.
 
+### Scripts for SQLite
+
+SQLite itself splits the text into statements (`sqlite/script.rs`), so a trigger with several in
+it stays whole. The first error ends the script. See [decision 20](decisions/0020-sqlite.md).
+
 ## Saved connections
 
 `Connections` in `timora-app/src/connections.rs` owns the list. `main` gives it
@@ -177,6 +185,8 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
   the saved one, which is read only if the user presses Test.
 - MongoDB allows a connection without a user. It has no password, and the keychain is
   not touched. Removing the user deletes the saved password.
+- A connection to SQLite is a file: `host` is the path and `port` is 0
+  (`DatabaseKind::is_file`). The form asks only for the file and a name.
 - A password is read only when connecting, by `Connections::open`, because the
   system may ask the user. A missing password is an error with its own message.
 
@@ -225,6 +235,11 @@ what to do, for example that Atlas does not allow this address. See
 `postgres/connect.rs` does it, within 15 seconds. A server without encryption is refused
 before anything about the user is sent, unless it is on this machine or "Trust server
 certificate" is on. See [decision 21](decisions/0021-postgresql.md).
+
+### Opening a SQLite file
+
+`sqlite/worker.rs` opens the file and runs every request on a thread that may block. A file that
+is missing or something else is an `ErrorKind::File`. No file is created.
 
 ### Editing a connection that is open
 

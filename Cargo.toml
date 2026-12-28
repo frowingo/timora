@@ -39,6 +39,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-native-certs = "0.8"
 tokio-rustls = { version = "0.26", default-features = false }
 
+# See docs/decisions/0020-sqlite.md. With SQLite itself, so that every system has the
+# same version of it.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "column_decltype"] }
+
 async-trait = "0.1"
 # The version that `mongodb` uses, for its conversion from and to JSON.
 bson = { version = "3", features = ["serde_json-1"] }
@@ -89,3 +93,5 @@ gpui-kit = { opt-level = 3 }
 taffy = { opt-level = 3 }
 # Reads every row of a result.
 tiberius = { opt-level = 3 }
+# SQLite itself.
+libsqlite3-sys = { opt-level = 3 }

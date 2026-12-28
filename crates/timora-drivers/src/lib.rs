@@ -6,7 +6,9 @@
 mod mongo;
 mod postgres;
 mod sql_server;
+mod sqlite;
 
 pub use mongo::MongoDb;
 pub use postgres::PostgreSql;
 pub use sql_server::SqlServer;
+pub use sqlite::Sqlite;

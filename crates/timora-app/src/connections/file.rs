@@ -41,11 +41,13 @@ pub struct SavedConnection {
     pub id: ConnectionId,
     pub name: String,
     pub kind: DatabaseKind,
+    /// The path, for a database that is a file.
     pub host: String,
+    /// 0 for a database that is a file.
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// Empty for a server without sign-in, which only MongoDB has.
+    /// Empty without sign-in: for a file, and for some servers of MongoDB.
     pub user: String,
     #[serde(default)]
     pub trust_server_certificate: bool,
@@ -93,14 +95,15 @@ impl SavedConnection {
         }
     }
 
-    /// Where it leads, for a sentence: `localhost:1433 as sa`.
+    /// Where it leads, for a sentence: `localhost:1433 as sa`, or the path of a file.
     pub fn place(&self) -> String {
         let Self {
             host, port, user, ..
         } = self;
         // The servers of a replica set have their own ports, and DNS knows
         // those behind a `mongodb+srv` name.
-        let mut place = match self.mongodb.srv || host.contains(',') {
+        let has_no_port = self.kind.is_file() || self.mongodb.srv || host.contains(',');
+        let mut place = match has_no_port {
             true => host.clone(),
             false => format!("{host}:{port}"),
         };

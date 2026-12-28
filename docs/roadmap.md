@@ -90,7 +90,8 @@ Icon, themes and window as described in `docs/design/README.md`.
 ## Phase 3: MySQL and SQLite
 
 - [ ] MySQL driver
-- [ ] SQLite driver
+- [x] SQLite driver: connect to a file, list, query, cancel, edit rows. See
+  `docs/decisions/0020-sqlite.md`
 
 ## Phase 4: v0.1
 

@@ -49,6 +49,7 @@ impl From<&DriverError> for Problem {
     fn from(error: &DriverError) -> Self {
         let title = match error.kind {
             ErrorKind::Connect => "Couldn’t reach the server",
+            ErrorKind::File => "Couldn’t open the file",
             ErrorKind::Certificate => "The server’s certificate is not trusted",
             ErrorKind::Authentication => "Sign-in failed",
             ErrorKind::ConnectionLost => "Connection lost",
