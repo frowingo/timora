@@ -6,8 +6,12 @@
 
 mod cancel;
 mod container;
+mod dropped;
 mod edit;
+mod large;
 mod objects;
+#[path = "../shared/proxy.rs"]
+mod proxy;
 
 use std::{sync::Arc, time::Duration};
 

@@ -330,6 +330,14 @@ impl Row {
         self.columns().iter().zip(self.data.iter())
     }
 
+    /// The columns whose value was cut because of [`Client::set_value_limit`],
+    /// with the size of the whole value in bytes, as the server sent it.
+    ///
+    /// [`Client::set_value_limit`]: crate::Client::set_value_limit
+    pub fn cut_values(&self) -> &[(usize, u64)] {
+        self.data.cut_values()
+    }
+
     /// The result set number, starting from zero and increasing if the stream
     /// has results from more than one query.
     pub fn result_index(&self) -> usize {

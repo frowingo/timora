@@ -415,6 +415,94 @@ fn a_lost_session_that_cannot_be_replaced_is_reported(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_lost_session_can_be_opened_again_without_a_run(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    setup.driver.state().down = true;
+    run(&ui, "columns a\nrow 1\nlose", cx);
+    wait_for_label(&ui, "query-notice", "Couldn’t reach the server", cx);
+
+    // It is still away.
+    ui.click("connect-again", cx);
+    wait_for_label(&ui, "query-notice", "Couldn’t reach the server", cx);
+
+    setup.driver.state().down = false;
+    ui.click("connect-again", cx);
+    ui.wait_until("the new session", cx, |_| {
+        setup.driver.sessions.load(Ordering::SeqCst) == 1
+    });
+    ui.with(cx, |_, _| {});
+    assert!(!ui.has("query-notice", cx));
+    assert_eq!(queries(&setup).len(), 1, "the query does not run again");
+    show(&ui, "Results", cx);
+    assert_eq!(cells(&ui, cx), ["1"], "what arrived stays");
+}
+
+#[gpui_kit::test]
+fn a_lost_connection_says_whether_changes_may_be_saved(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    let lost = "Error: The connection to the server was lost.";
+    run(&ui, "lose", cx);
+    wait_for_status(&ui, "Failed · ", cx);
+    assert_eq!(messages(&ui, cx), [lost]);
+
+    run(&ui, "change\nlose", cx);
+    wait_for_status(&ui, "Failed · ", cx);
+    assert_eq!(
+        messages(&ui, cx),
+        [format!(
+            "{lost} Changes this query made may or may not be saved."
+        )]
+    );
+}
+
+#[gpui_kit::test]
+fn a_value_that_is_too_long_is_shown_and_exported_completely(cx: &mut TestAppContext) {
+    let (setup, ui, _) = setup(cx);
+    run(&ui, "columns a\nlong [1, 2\ncolumns b\nrow 1", cx);
+    wait_for_status(&ui, "Completed · 2 rows in 2 results · ", cx);
+    assert_eq!(cells(&ui, cx), ["[1, 2"]);
+    let note = "Only the start of 1 long value is loaded. An export has all of it.";
+    assert_eq!(ui.label("result-limit", cx).as_deref(), Some(note));
+
+    // It is a link, because it starts like JSON.
+    ui.click(("open-json", 0usize), cx);
+    let long = "This value is too long to open. Export the result to get all of it.";
+    wait_for_label(&ui, "query-notice", long, cx);
+
+    let center = cell_center(&ui, "[1, 2", cx);
+    ui.with(cx, |window, cx| {
+        click_at(center + gpui_kit::point(px(40.), px(0.)), window, cx);
+        window.press("secondary-c", cx);
+    });
+    assert_copied(&ui, "[1, 2", cx);
+    let copied = "Values that are too long are not loaded completely, so only their start was \
+                  copied. Export the result to get all of them.";
+    wait_for_label(&ui, "query-notice", copied, cx);
+
+    let path = setup.folder.path().join("a.csv");
+    ui.pick("export-result", "CSV…", cx);
+    choose_path(&ui, Some(path.clone()), cx);
+    let label = format!("Exported 1 row to {}", path.display());
+    wait_for_label(&ui, "export-notice", &label, cx);
+    let bytes = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(bytes, "\u{feff}a\r\n\"[1, 2 and the end\"\r\n");
+
+    show(&ui, "Result 2", cx);
+    assert!(!ui.has("result-limit", cx));
+}
+
+#[gpui_kit::test]
+fn rows_that_are_too_large_together_are_stated(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    run(&ui, "columns a\nheavy 5", cx);
+    wait_for_status(&ui, "Completed · 3 rows · ", cx);
+    assert_eq!(
+        ui.label("result-limit", cx).as_deref(),
+        Some("Only the first 3 rows are shown, because they take a lot of memory.")
+    );
+}
+
+#[gpui_kit::test]
 fn the_database_shown_is_the_one_the_server_uses(cx: &mut TestAppContext) {
     let (setup, ui, _) = setup(cx);
     run(&ui, "use shop", cx);
@@ -819,7 +907,12 @@ fn an_export_that_fails_says_why(cx: &mut TestAppContext) {
         cx,
     );
     setup.driver.state().cut = true;
-    wait_for_label(&ui, "export-notice", "The connection is closed.", cx);
+    wait_for_label(
+        &ui,
+        "export-notice",
+        "The connection to the server was lost.",
+        cx,
+    );
     wait_for_label(&ui, "query-notice", "Session reset", cx);
     let times = asked(&setup, query);
     export(&ui, cx);

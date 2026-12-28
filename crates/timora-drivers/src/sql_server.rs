@@ -18,10 +18,10 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use tiberius::{Client, QueryItem, error::Error};
 use timora_core::{
-    Capabilities, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject, Driver,
-    DriverError, EditableRows, ErrorKind, Folder, FolderParent, Highlighter, Interrupted,
-    QueryLanguage, QueryOutput, Reach, Row, RowChanges, RowsRequest, Saved, ServerMessage, Table,
-    TableDesign, TableRowCount,
+    Capabilities, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
+    DatabaseKind, DbObject, Driver, DriverError, EditableRows, ErrorKind, Folder, FolderParent,
+    Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row, RowChanges, RowsRequest,
+    Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{compat::Compat, sync::CancellationToken};
@@ -209,8 +209,12 @@ impl Connection for SqlServerConnection {
         let path = self.path(&request.database)?;
         let columns = self.columns(&path, &request.table, cancel).await?;
         let sql = edit::read(&path, request, &columns)?;
-        let rows = self.fetch(&sql, cancel).await?;
-        Ok(edit::rows(&columns, rows))
+        let mut rows = LimitedRows::default();
+        self.run(&sql, Target::Limited(&mut rows), cancel).await?;
+        if rows.size > DEFAULT_SIZE_LIMIT {
+            return Err(DriverError::too_large_to_edit());
+        }
+        Ok(edit::rows(&columns, rows.rows))
     }
 
     async fn save_rows(&mut self, changes: &RowChanges, cancel: &CancellationToken) -> Saved {
@@ -277,6 +281,10 @@ impl Connection for SqlServerConnection {
         ))
     }
 }
+
+/// The most of one value that is loaded to edit it, in bytes. It is more than the
+/// interface lets the user edit, so that a value that was cut is never written back.
+const EDIT_VALUE_LIMIT: usize = 2 * 1024 * 1024;
 
 /// How long a change waits for others that hold the same row.
 const LOCK_TIMEOUT: &str = "SET LOCK_TIMEOUT 15000";
@@ -403,6 +411,7 @@ impl SqlServerConnection {
             .client
             .take()
             .ok_or_else(DriverError::connection_lost)?;
+        client.set_value_limit(target.value_limit());
         let messages = Messages::new(self.database.take());
         let end = read_response(&mut client, sql, &mut target, &messages, cancel).await;
         self.database = messages.database();
@@ -448,9 +457,10 @@ impl From<Error> for End {
                 code: Some(server.code()),
                 line: Some(server.line()).filter(|line| *line > 0),
             })),
+            Error::Io { kind, message } => Self::Broken(DriverError::lost_by(*kind, message)),
             _ => Self::Broken(DriverError {
                 code: error.code(),
-                ..DriverError::new(ErrorKind::ConnectionLost, text_of(&error))
+                ..DriverError::lost(&text_of(&error))
             }),
         }
     }
@@ -546,9 +556,26 @@ async fn stop_request(client: &mut SqlClient, check: u64) -> Option<String> {
 enum Target<'a> {
     Output(&'a mut QueryOutput),
     Rows(&'a mut Vec<Row>),
+    /// Rows of the user, to edit them.
+    Limited(&'a mut LimitedRows),
+}
+
+/// Rows up to [`DEFAULT_SIZE_LIMIT`]. If they take more, they are not complete.
+#[derive(Default)]
+struct LimitedRows {
+    rows: Vec<Row>,
+    size: usize,
 }
 
 impl Target<'_> {
+    fn value_limit(&self) -> usize {
+        match self {
+            Self::Output(output) => output.value_limit(),
+            Self::Rows(_) => usize::MAX,
+            Self::Limited(_) => EDIT_VALUE_LIMIT,
+        }
+    }
+
     async fn start(&mut self, columns: &[tiberius::Column]) -> Result<(), Interrupted> {
         match self {
             Self::Output(output) if !output.row_limit_reached() => {
@@ -568,6 +595,13 @@ impl Target<'_> {
                 rows.push(value::row(row));
                 Ok(())
             }
+            Self::Limited(limited) if limited.size > DEFAULT_SIZE_LIMIT => Ok(()),
+            Self::Limited(limited) => {
+                let row = value::row(row);
+                limited.size += row.iter().map(Value::size).sum::<usize>();
+                limited.rows.push(row);
+                Ok(())
+            }
         }
     }
 
@@ -583,14 +617,14 @@ impl Target<'_> {
     async fn batch_due(&self) {
         match self {
             Self::Output(output) => output.batch_due().await,
-            Self::Rows(_) => std::future::pending().await,
+            Self::Rows(_) | Self::Limited(_) => std::future::pending().await,
         }
     }
 
     async fn flush(&mut self) -> Result<(), Interrupted> {
         match self {
             Self::Output(output) => output.flush().await,
-            Self::Rows(_) => Ok(()),
+            Self::Rows(_) | Self::Limited(_) => Ok(()),
         }
     }
 }

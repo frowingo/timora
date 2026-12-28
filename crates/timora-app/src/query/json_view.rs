@@ -22,12 +22,21 @@ use super::{
 /// first of them appears.
 const LONGEST: usize = 4 * 1024 * 1024;
 
+/// What is shown if that is not everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// The first documents.
+    Documents(usize),
+    /// The start of the first one.
+    Start,
+}
+
 pub struct JsonView {
     editor: Entity<EditorState>,
     /// How many documents it shows or is about to show.
     documents: Option<usize>,
     /// Only the first ones, because all together are too long.
-    cut_to: Option<usize>,
+    cut_to: Option<Shown>,
     work: Option<Task<()>>,
 }
 
@@ -70,8 +79,8 @@ impl JsonView {
     }
 }
 
-/// The JSON of as many documents as fit, and how many that are if not all.
-fn shortened(part: &Part) -> (String, Option<usize>) {
+/// The JSON of as many documents as fit, and what that is if not all.
+fn shortened(part: &Part) -> (String, Option<Shown>) {
     let (mut length, mut shown) = (0, 0);
     let documents = part.documents().map(|document| document.to_pretty_json());
     let fitting = documents.take_while(|json| {
@@ -80,8 +89,15 @@ fn shortened(part: &Part) -> (String, Option<usize>) {
         shown += usize::from(fits);
         fits
     });
-    let text = json_list(fitting);
-    (text, (shown < part.len()).then_some(shown))
+    let mut text = json_list(fitting);
+    // One document can have a million lines, and the editor would stop everything.
+    if shown == 1 && text.len() > LONGEST {
+        let end = text.floor_char_boundary(LONGEST);
+        text.truncate(text[..end].rfind('\n').unwrap_or(end));
+        return (text, Some(Shown::Start));
+    }
+    let shown = (shown < part.len()).then_some(Shown::Documents(shown));
+    (text, shown)
 }
 
 impl Render for JsonView {
@@ -95,11 +111,16 @@ impl Render for JsonView {
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size);
         let note = self.cut_to.map(|shown| {
-            SharedString::from(format!(
-                "This shows only the first {}, because all of them are too long. Export to JSON \
-                 to get the rest.",
-                Items::Documents.count(shown)
-            ))
+            SharedString::from(match shown {
+                Shown::Documents(shown) => format!(
+                    "This shows only the first {}, because all of them are too long. Export to \
+                     JSON to get the rest.",
+                    Items::Documents.count(shown)
+                ),
+                Shown::Start => "This shows only the start of the first document, because it is \
+                                 too long. Export to JSON to get the rest."
+                    .into(),
+            })
         });
         v_flex()
             .size_full()
@@ -117,5 +138,34 @@ impl Render for JsonView {
                     .child(note)
             }))
             .child(div().flex_1().min_h_0().child(editor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use timora_core::{Document, Value};
+
+    use super::*;
+    use crate::query::result::ResultTable;
+
+    #[test]
+    fn a_document_that_is_too_long_ends_after_a_whole_line() {
+        let shown = |lengths: &[usize]| {
+            let mut table = ResultTable::documents();
+            let documents = lengths.iter().map(|length| Document {
+                fields: vec![(
+                    "a".into(),
+                    Value::Array(vec![Value::Text("ç".into()); *length]),
+                )],
+            });
+            table.add_documents(documents.collect());
+            shortened(&table.part(None, None))
+        };
+        let lines = LONGEST / 10;
+        let (text, cut_to) = shown(&[lines, 1]);
+        assert_eq!(cut_to, Some(Shown::Start));
+        assert!(text.len() <= LONGEST && text.ends_with("\"ç\","));
+        assert_eq!(shown(&[1, lines]).1, Some(Shown::Documents(1)));
+        assert_eq!(shown(&[1, 1]).1, None);
     }
 }

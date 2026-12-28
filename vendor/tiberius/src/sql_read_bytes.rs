@@ -71,6 +71,34 @@ where
     Ok(())
 }
 
+/// Reads `len` more bytes of a value and keeps only what is within the limit for
+/// one value. The context counts the rest, which is never held in memory.
+pub(crate) async fn read_value_into<R>(
+    src: &mut R,
+    dst: &mut Vec<u8>,
+    len: usize,
+    prealloc_cap: usize,
+) -> io::Result<()>
+where
+    R: SqlReadBytes + Unpin,
+{
+    let room = src.context().value_limit().saturating_sub(dst.len());
+    let kept = len.min(room);
+    read_bytes_into(src, dst, kept, prealloc_cap).await?;
+
+    let mut remaining = len - kept;
+    src.context_mut().skip(remaining);
+    let mut unwanted = Vec::new();
+    while remaining > 0 {
+        let want = remaining.min(prealloc_cap);
+        unwanted.clear();
+        read_bytes_into(src, &mut unwanted, want, prealloc_cap).await?;
+        remaining -= want;
+    }
+
+    Ok(())
+}
+
 macro_rules! varchar_reader {
     ($name:ident, $length_reader:ident) => {
         pin_project! {

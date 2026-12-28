@@ -72,8 +72,16 @@ impl QueryTab {
             return;
         }
         let Some(sent) = self.sent() else {
-            let why = "The query returned more rows, but its session has ended, so they can’t be \
-                       loaded any more. To export all rows, run the query again first.";
+            let why = match what.is_cut {
+                true => {
+                    "Only the start of some long values is loaded, and the session of the query \
+                     has ended. To export all of them, run the query again first."
+                }
+                false => {
+                    "The query returned more rows, but its session has ended, so they can’t be \
+                     loaded any more. To export all rows, run the query again first."
+                }
+            };
             self.output.update(cx, |output, cx| {
                 output.confirm(what, why.into(), window, cx)
             });
@@ -85,10 +93,14 @@ impl QueryTab {
         }
 
         let (tab, loaded) = (cx.weak_entity(), what.part.count());
+        let cut = match what.is_cut {
+            true => " and only the start of long values",
+            false => "",
+        };
         let text = SharedString::from(format!(
             "To export all rows, Timora has to run the query again. This query may do more than \
              read. Changes it makes, such as inserting rows, would be made a second time. You can \
-             also export only the {loaded} shown."
+             also export only the {loaded} shown{cut}."
         ));
         window.open_alert_dialog(cx, move |alert, _, _| {
             let on_click = |run_again: bool| {

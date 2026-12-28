@@ -23,10 +23,10 @@ use gpui_kit::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use timora_core::{
-    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DatabaseKind, DbObject,
-    Driver, DriverError, DriverRuntime, EditableRows, ErrorKind, Filter, Folder, FolderParent,
-    QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest, Saved, ServerMessage,
-    Table, TableDesign, TableRowCount, Value,
+    Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
+    DatabaseKind, DbObject, Driver, DriverError, DriverRuntime, EditableRows, ErrorKind, Filter,
+    Folder, FolderParent, QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest,
+    Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
 };
 use timora_drivers::{MongoDb, SqlServer};
 use tokio_util::sync::CancellationToken;
@@ -157,7 +157,8 @@ impl Passwords for MemoryPasswords {
 /// A server in memory. The tests change `state` and see what was asked.
 ///
 /// Its queries are scripts, with one of these commands per line: `columns a,b`,
-/// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `print text`, `error text` for one that does not end the query, `fail`, `use shop`, `lose` to end the
+/// `row 1,NULL`, `rows 5`, `wide 9` for a row of 9 columns, `long text` for a value of which only
+/// the start is loaded, `heavy 5` for rows that take a quarter of the memory limit, `print text`, `error text` for one that does not end the query, `fail`, `use shop`, `lose` to end the
 /// connection, and `wait` with a name that can be held.
 ///
 /// Requests are named `query` with the text, `use shop`, `databases`, `tables shop` and
@@ -556,6 +557,24 @@ impl Connection for FakeConnection {
                 "rows" => {
                     for number in 0..rest.parse().unwrap() {
                         output.row(vec![Value::Int(number)]).await?;
+                    }
+                }
+                // A value that is too long, unless all of it is wanted.
+                "long" => {
+                    let start = Value::Text(rest.into());
+                    let value = match output.value_limit() {
+                        usize::MAX => Value::Text(format!("{rest} and the end")),
+                        _ => Value::Cut {
+                            start: Box::new(start),
+                            size: 1 << 30,
+                        },
+                    };
+                    output.row(vec![value]).await?;
+                }
+                "heavy" => {
+                    for _ in 0..rest.parse().unwrap() {
+                        let text = "x".repeat(DEFAULT_SIZE_LIMIT / 4);
+                        output.row(vec![Value::Text(text)]).await?;
                     }
                 }
                 "print" => {

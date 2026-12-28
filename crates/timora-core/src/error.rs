@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, io};
 
 /// What went wrong, for deciding what the user can do about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +48,50 @@ impl DriverError {
     }
 
     pub fn connection_lost() -> Self {
-        Self::new(ErrorKind::ConnectionLost, "The connection is closed.")
+        Self::new(
+            ErrorKind::ConnectionLost,
+            "The connection to the server was lost.",
+        )
+    }
+
+    /// An open connection ended for this reason, in the words of the server or the
+    /// system.
+    pub fn lost(reason: &str) -> Self {
+        Self::new(
+            ErrorKind::ConnectionLost,
+            match reason.trim().trim_end_matches('.') {
+                "" => "The connection to the server was lost.".into(),
+                reason => format!("The connection to the server was lost: {reason}."),
+            },
+        )
+    }
+
+    /// An open connection ended because of this error of the system, whose own words
+    /// say little.
+    pub fn lost_by(kind: io::ErrorKind, text: &str) -> Self {
+        use io::ErrorKind::{
+            BrokenPipe, ConnectionAborted, ConnectionReset, HostUnreachable, NetworkDown,
+            NetworkUnreachable, TimedOut, UnexpectedEof,
+        };
+        Self::lost(match kind {
+            TimedOut => "it no longer answers",
+            BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof => {
+                "the server or the network ended it"
+            }
+            HostUnreachable | NetworkDown | NetworkUnreachable => "the network is not available",
+            _ => text,
+        })
+    }
+
+    /// Rows that would take more memory than [`DEFAULT_SIZE_LIMIT`].
+    ///
+    /// [`DEFAULT_SIZE_LIMIT`]: crate::DEFAULT_SIZE_LIMIT
+    pub fn too_large_to_edit() -> Self {
+        Self::new(
+            ErrorKind::Server,
+            "These rows are too large to load together. Show fewer rows, or choose them with a \
+             filter.",
+        )
     }
 
     pub fn unsupported(feature: &str) -> Self {

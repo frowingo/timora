@@ -2,7 +2,7 @@ use std::{mem, time::Duration};
 
 use tokio::time::{Instant, sleep_until};
 
-use crate::{Column, Document, DriverError, QueryRequest, Row, bridge::EventSink};
+use crate::{Column, Document, DriverError, QueryRequest, Row, Value, bridge::EventSink};
 
 /// The most messages delivered for one query. A loop that prints must not fill
 /// the memory of the app.
@@ -13,6 +13,10 @@ pub const MESSAGE_LIMIT: usize = 1_000;
 pub const RESULT_LIMIT: usize = 100;
 
 const BATCH_SIZE: usize = 200;
+
+/// A batch with more bytes than this is sent before it is full, so that the batches
+/// that wait for the interface cannot fill the memory.
+const BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// How long a row may wait for its batch to fill up.
 const BATCH_DELAY: Duration = Duration::from_millis(100);
@@ -34,6 +38,9 @@ pub enum QueryEvent {
     /// There are more rows than the limit; the rest is dropped. The query may
     /// still be running.
     RowLimitReached(usize),
+    /// The rows take too much memory, so there are only this many. The rest is dropped,
+    /// as for [`RowLimitReached`](Self::RowLimitReached).
+    SizeLimitReached(usize),
 }
 
 /// Text the server sent besides the results.
@@ -98,7 +105,14 @@ pub struct QueryOutput {
     batch: Batch,
     batch_due: Option<Instant>,
     row_limit: usize,
+    value_limit: usize,
+    size_limit: usize,
     rows: usize,
+    /// About how much memory the delivered rows take.
+    size: usize,
+    batch_bytes: usize,
+    /// One of the two limits was reached.
+    is_full: bool,
     messages: usize,
     results: usize,
     only_result: Option<usize>,
@@ -118,7 +132,12 @@ impl QueryOutput {
             batch: Batch::Rows(Vec::new()),
             batch_due: None,
             row_limit: query.row_limit,
+            value_limit: query.value_limit,
+            size_limit: query.size_limit,
             rows: 0,
+            size: 0,
+            batch_bytes: 0,
+            is_full: false,
             messages: 0,
             results: 0,
             only_result: query.only_result,
@@ -144,7 +163,8 @@ impl QueryOutput {
 
     /// Adds a row to the table started last. Past the limit it is dropped.
     pub async fn row(&mut self, row: Row) -> Result<(), Interrupted> {
-        if !self.admit().await? {
+        let size = row.iter().map(Value::size).sum();
+        if !self.admit(size).await? {
             return Ok(());
         }
         match &mut self.batch {
@@ -156,7 +176,7 @@ impl QueryOutput {
 
     /// Adds a document to the list started last. Past the limit it is dropped.
     pub async fn document(&mut self, document: Document) -> Result<(), Interrupted> {
-        if !self.admit().await? {
+        if !self.admit(document.size()).await? {
             return Ok(());
         }
         match &mut self.batch {
@@ -184,7 +204,13 @@ impl QueryOutput {
     /// Whether further rows are dropped. A driver whose queries only read, and
     /// have one result, should stop the query then.
     pub fn row_limit_reached(&self) -> bool {
-        self.rows > self.row_limit
+        self.is_full
+    }
+
+    /// The most bytes of one value to load. A driver should not even keep the rest in
+    /// memory, and passes on a longer value as [`Value::Cut`].
+    pub fn value_limit(&self) -> usize {
+        self.value_limit
     }
 
     /// Waits until the current batch should be sent even though it is not full,
@@ -202,6 +228,7 @@ impl QueryOutput {
     /// lose the batch.
     pub async fn flush(&mut self) -> Result<(), Interrupted> {
         self.batch_due = None;
+        self.batch_bytes = 0;
         let event = match &mut self.batch {
             Batch::Rows(rows) if !rows.is_empty() => QueryEvent::Rows(mem::take(rows)),
             Batch::Documents(documents) if !documents.is_empty() => {
@@ -227,18 +254,24 @@ impl QueryOutput {
     }
 
     /// Counts a row and reports the limit when the first one is over it.
-    async fn admit(&mut self) -> Result<bool, Interrupted> {
-        if self.row_limit_reached() || self.skipping {
+    async fn admit(&mut self, size: usize) -> Result<bool, Interrupted> {
+        if self.is_full || self.skipping {
             return Ok(false);
         }
-        self.rows += 1;
-        if !self.row_limit_reached() {
+        let total = self.size.saturating_add(size);
+        let reached = if self.rows == self.row_limit {
+            QueryEvent::RowLimitReached(self.row_limit)
+        } else if self.rows > 0 && total > self.size_limit {
+            QueryEvent::SizeLimitReached(self.rows)
+        } else {
+            self.rows += 1;
+            self.size = total;
+            self.batch_bytes += size;
             return Ok(true);
-        }
+        };
+        self.is_full = true;
         self.flush().await?;
-        self.sink
-            .query(QueryEvent::RowLimitReached(self.row_limit))
-            .await?;
+        self.sink.query(reached).await?;
         Ok(false)
     }
 
@@ -247,7 +280,7 @@ impl QueryOutput {
             Batch::Rows(rows) => rows.len(),
             Batch::Documents(documents) => documents.len(),
         };
-        if length >= BATCH_SIZE {
+        if length >= BATCH_SIZE || self.batch_bytes >= BATCH_BYTES {
             return self.flush().await;
         }
         self.batch_due

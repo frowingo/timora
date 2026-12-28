@@ -21,8 +21,8 @@ pub use bridge::{
 pub use connection::{ConnectionOptions, ConnectionString, MongoDbSettings};
 pub use database_kind::DatabaseKind;
 pub use driver::{
-    Capabilities, Connection, DEFAULT_ROW_LIMIT, Driver, QueryLanguage, QueryRequest, Reach, Table,
-    TableRowCount,
+    Capabilities, Connection, DEFAULT_ROW_LIMIT, DEFAULT_SIZE_LIMIT, DEFAULT_VALUE_LIMIT, Driver,
+    QueryLanguage, QueryRequest, Reach, Table, TableRowCount,
 };
 pub use edit::{
     Comparison, EditColumn, EditableRows, FieldChange, Filter, RowChange, RowChanges, RowsRequest,

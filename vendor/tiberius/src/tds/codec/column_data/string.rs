@@ -23,15 +23,16 @@ where
                 .ok_or_else(|| Error::Protocol("string column missing collation".into()))?;
             let encoder = collation.encoding()?;
 
-            let s = encoder
-                .decode_without_bom_handling_and_without_replacement(buf.as_ref())
-                .ok_or_else(|| Error::Encoding("invalid sequence".into()))?
-                .to_string();
+            let s = super::decode_text(encoder, &buf, src.context().is_cut())?;
 
             Ok(Some(s.into()))
         }
         // UTF-16
-        (Some(buf), _) => {
+        (Some(mut buf), _) => {
+            if src.context().is_cut() {
+                super::drop_half_character(&mut buf);
+            }
+
             if buf.len() % 2 != 0 {
                 return Err(Error::Protocol("nvarchar: invalid plp length".into()));
             }

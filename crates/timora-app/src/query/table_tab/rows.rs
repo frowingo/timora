@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use timora_core::{EditColumn, EditableRows, FieldChange, RowChange, Value};
 
-use super::super::result::{NUMBERS_WIDTH, ResultTable, cell, full, one_line, width};
+use super::super::result::{NUMBERS_WIDTH, ResultTable, cell, full, is_cut, one_line, width};
 
 actions!(cell_editor, [EditCell, NextCell, PreviousCell, LeaveCell]);
 
@@ -237,6 +237,12 @@ impl EditTable {
         }
     }
 
+    /// Whether only the start of what the cell shows is loaded. It can neither be
+    /// changed nor copied.
+    fn is_cut(&self, row: usize, column: usize) -> bool {
+        matches!(self.text(row, column), Some(Shown::Read(value)) if is_cut(value))
+    }
+
     /// The whole text of a cell, as the text field has it.
     fn whole(&self, row: usize, column: usize) -> String {
         match self.text(row, column) {
@@ -329,8 +335,16 @@ pub fn edit_selected(table: &mut Table, window: &mut Window, cx: &mut Context<Ta
     }
 }
 
-pub fn copy_selected(table: &Table, cx: &mut App) {
+pub fn copy_selected(table: &Table, window: &mut Window, cx: &mut App) {
     if let Some((row, column)) = selected(table) {
+        if table.delegate().is_cut(row, column) {
+            window.open_alert_dialog(cx, |alert, _, _| {
+                alert
+                    .title("This value is too long to copy here")
+                    .description("Read it with a query, and export the result.")
+            });
+            return;
+        }
         let text = table.delegate().whole(row, column);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -640,6 +654,9 @@ impl TableDelegate for EditTable {
                 });
             })
         };
+        if self.is_cut(row, column) {
+            return menu.item(PopupMenuItem::new("Too long to copy or edit here").disabled(true));
+        }
         let text = self.whole(row, column);
         let menu = menu.item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
