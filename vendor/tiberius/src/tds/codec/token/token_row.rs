@@ -12,6 +12,9 @@ pub use into_row::IntoRow;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TokenRow<'a> {
     data: Vec<ColumnData<'a>>,
+    /// The columns whose value was cut, with its whole size in bytes.
+    #[cfg_attr(feature = "serde", serde(default))]
+    cut: Vec<(usize, u64)>,
 }
 
 impl<'a> IntoIterator for TokenRow<'a> {
@@ -50,13 +53,17 @@ impl<'a> Encode<BytesMutWithDataColumns<'a>> for TokenRow<'a> {
 impl<'a> TokenRow<'a> {
     /// Creates a new empty row.
     pub const fn new() -> Self {
-        Self { data: Vec::new() }
+        Self {
+            data: Vec::new(),
+            cut: Vec::new(),
+        }
     }
 
     /// Creates a new empty row with allocated capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             data: Vec::with_capacity(capacity),
+            cut: Vec::new(),
         }
     }
 
@@ -65,6 +72,7 @@ impl<'a> TokenRow<'a> {
     /// Note that this method has no effect on the allocated capacity of the row.
     pub fn clear(&mut self) {
         self.data.clear();
+        self.cut.clear();
     }
 
     /// The number of columns.
@@ -88,6 +96,12 @@ impl<'a> TokenRow<'a> {
         self.data.get(index)
     }
 
+    /// The columns whose value was longer than the limit and was cut, with the
+    /// size of the whole value in bytes, as the server sent it.
+    pub fn cut_values(&self) -> &[(usize, u64)] {
+        &self.cut
+    }
+
     /// Adds a new value to the row.
     pub fn push(&mut self, value: ColumnData<'a>) {
         self.data.push(value);
@@ -107,10 +121,16 @@ impl TokenRow<'static> {
 
         let mut row = Self {
             data: Vec::with_capacity(col_meta.columns.len()),
+            cut: Vec::new(),
         };
+        // The reader of the last row may have stopped inside of a value.
+        src.context_mut().take_cut();
 
-        for column in col_meta.columns.iter() {
+        for (i, column) in col_meta.columns.iter().enumerate() {
             let data = ColumnData::decode(src, &column.base.ty).await?;
+            if let Some(size) = src.context_mut().take_cut() {
+                row.cut.push((i, size));
+            }
             row.data.push(data);
         }
 
@@ -130,7 +150,10 @@ impl TokenRow<'static> {
 
         let mut row = Self {
             data: Vec::with_capacity(col_meta.columns.len()),
+            cut: Vec::new(),
         };
+        // The reader of the last row may have stopped inside of a value.
+        src.context_mut().take_cut();
 
         for (i, column) in col_meta.columns.iter().enumerate() {
             let data = if row_bitmap.is_null(i) {
@@ -138,6 +161,9 @@ impl TokenRow<'static> {
             } else {
                 ColumnData::decode(src, &column.base.ty).await?
             };
+            if let Some(size) = src.context_mut().take_cut() {
+                row.cut.push((i, size));
+            }
 
             row.data.push(data);
         }

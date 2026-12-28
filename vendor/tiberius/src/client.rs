@@ -710,6 +710,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
         Ok(())
     }
 
+    /// Keeps at most this many bytes of each value in the rows that follow, and
+    /// drops the rest while reading. Only types without a small maximum length
+    /// are affected, such as `varchar(max)`, `xml` and `image`. See
+    /// [`Row::cut_values`](crate::Row::cut_values).
+    pub fn set_value_limit(&mut self, bytes: usize) {
+        self.connection.context_mut().set_value_limit(bytes);
+    }
+
     /// Closes this database connection explicitly.
     pub async fn close(self) -> crate::Result<()> {
         self.connection.close().await

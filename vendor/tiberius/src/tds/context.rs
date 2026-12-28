@@ -28,6 +28,10 @@ pub(crate) struct Context {
     /// [`Config::lossy_utf16_decoding`](crate::Config::lossy_utf16_decoding) at
     /// connect time. Defaults to `false` (strict decoding).
     lossy_utf16: bool,
+    /// The most bytes to keep of one value of a row.
+    value_limit: usize,
+    /// How many bytes of the value read last were over the limit.
+    skipped: u64,
 }
 
 impl Context {
@@ -50,6 +54,8 @@ impl Context {
             spn: None,
             command_timeout: None,
             lossy_utf16: false,
+            value_limit: usize::MAX,
+            skipped: 0,
         }
     }
 
@@ -112,6 +118,29 @@ impl Context {
     /// [`Config`](crate::Config) at connect time.
     pub(crate) fn set_lossy_utf16(&mut self, lossy: bool) {
         self.lossy_utf16 = lossy;
+    }
+
+    pub(crate) fn value_limit(&self) -> usize {
+        self.value_limit
+    }
+
+    pub(crate) fn set_value_limit(&mut self, limit: usize) {
+        self.value_limit = limit;
+    }
+
+    pub(crate) fn skip(&mut self, bytes: usize) {
+        self.skipped += bytes as u64;
+    }
+
+    /// Whether the end of the value that is being read is missing.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.skipped > 0
+    }
+
+    /// The whole size of the value read last, if it was cut.
+    pub(crate) fn take_cut(&mut self) -> Option<u64> {
+        let skipped = std::mem::take(&mut self.skipped);
+        (skipped > 0).then(|| self.value_limit as u64 + skipped)
     }
 
     pub fn transaction_descriptor(&self) -> [u8; 8] {

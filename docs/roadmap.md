@@ -82,17 +82,23 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] Documents as a table and as JSON, and export to Excel, CSV and JSON
 - [ ] Check MongoDB on a real Atlas cluster: SRV, TLS, an address that is not
   allowed, and a user who may not list databases
-- [ ] PostgreSQL driver
+- [x] PostgreSQL driver: connect, browse, query, cancel and edit rows, with its own
+  colours, and `postgresql://` addresses. See `docs/decisions/0021-postgresql.md`
+- [ ] Check PostgreSQL on a real hosted server, such as Neon, Supabase or Azure: the
+  certificate, and a pooler in front of the server
 
 ## Phase 3: MySQL and SQLite
 
 - [ ] MySQL driver
-- [ ] SQLite driver
+- [x] SQLite driver: connect to a file, list, query, cancel, edit rows. See
+  `docs/decisions/0020-sqlite.md`
 
 ## Phase 4: v0.1
 
-- [ ] Tests for very large results, dropped connections and slow servers
-- [ ] Limit the size of a single value. Only the number of rows is limited today
+- [x] Tests for very large values and results, and for dropped connections
+- [ ] Tests for slow servers
+- [x] Limit the size of a single value and of all rows together. See
+  `docs/decisions/0019-size-limits.md`
 - [x] macOS app in a disk image, with a script and a workflow. See `docs/releasing.md`
 - [ ] Build it signed with the owner's Developer ID certificate, and check that macOS asks
   for a password of the keychain only once

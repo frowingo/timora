@@ -24,7 +24,7 @@ use crate::{
     Table, TableDesign, TableRowCount,
 };
 
-/// Events waiting for the interface, per session. With batches of rows this
+/// Events waiting for the interface, per session. With batches of limited size this
 /// bounds the memory a fast server can fill.
 const EVENT_CAPACITY: usize = 8;
 

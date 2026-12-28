@@ -873,8 +873,8 @@ impl TableTab {
                     .on_action(move |_: &EditCell, window, cx| {
                         edit.update(cx, |table, cx| rows::edit_selected(table, window, cx));
                     })
-                    .on_action(move |_: &CopyResult, _, cx| {
-                        copy.update(cx, |table, cx| rows::copy_selected(table, cx));
+                    .on_action(move |_: &CopyResult, window, cx| {
+                        copy.update(cx, |table, cx| rows::copy_selected(table, window, cx));
                     })
                     .child(
                         DataTable::new(table)

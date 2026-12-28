@@ -26,9 +26,56 @@ pub enum Value {
     },
     Array(Vec<Value>),
     Document(Document),
+    /// The start of a text or of bytes that are too long to load. Whoever shows or
+    /// copies it must say that the rest is missing.
+    Cut {
+        start: Box<Value>,
+        /// The size of the whole value on the server, in bytes.
+        size: u64,
+    },
 }
 
 impl Value {
+    /// About how much memory it takes, in bytes.
+    pub fn size(&self) -> usize {
+        let inside = match self {
+            Self::Null | Self::Bool(_) | Self::Int(_) | Self::Float(_) => 0,
+            Self::Decimal(text) | Self::Text(text) | Self::DateTime(text) | Self::Id(text) => {
+                text.len()
+            }
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Other { text, json } => text.len() + json.len(),
+            Self::Array(values) => values.iter().map(Self::size).sum(),
+            Self::Document(document) => document.size(),
+            Self::Cut { start, .. } => start.size(),
+        };
+        size_of::<Self>() + inside
+    }
+
+    /// Only the start, if it is a text or bytes with more than `limit` bytes. For drivers
+    /// whose library loads each value whole.
+    pub fn cut_to(mut self, limit: usize) -> Self {
+        let size = match &mut self {
+            Self::Text(text) if text.len() > limit => {
+                let size = text.len();
+                text.truncate(text.floor_char_boundary(limit));
+                text.shrink_to_fit();
+                size
+            }
+            Self::Bytes(bytes) if bytes.len() > limit => {
+                let size = bytes.len();
+                bytes.truncate(limit);
+                bytes.shrink_to_fit();
+                size
+            }
+            _ => return self,
+        };
+        Self::Cut {
+            start: Box::new(self),
+            size: size as u64,
+        }
+    }
+
     /// The value in Extended JSON on one line, so that every type of a document
     /// can be read back.
     pub fn to_json(&self) -> String {
@@ -82,11 +129,20 @@ impl Value {
                 });
             }
             Self::Document(document) => document.write_json(json, indent),
+            Self::Cut { start, .. } => start.write_json(json, indent),
         }
     }
 }
 
 impl Document {
+    /// About how much memory it takes, in bytes.
+    pub fn size(&self) -> usize {
+        let fields = self.fields.iter();
+        fields
+            .map(|(name, value)| size_of::<String>() + name.len() + value.size())
+            .sum()
+    }
+
     pub fn to_json(&self) -> String {
         let mut json = String::new();
         self.write_json(&mut json, None);

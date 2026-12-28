@@ -402,5 +402,9 @@ fn text(value: &Value) -> Result<String, DriverError> {
         Value::Null | Value::Other { .. } | Value::Array(_) | Value::Document(_) => {
             return Err(unexpected());
         }
+        // Whether it still is the same cannot be checked.
+        Value::Cut { .. } => {
+            return Err(DriverError::too_long_to_change());
+        }
     })
 }

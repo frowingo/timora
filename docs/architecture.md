@@ -22,6 +22,8 @@ This is the reason Timora exists. The code is in `timora-core/src/bridge.rs`.
 - Rows arrive in batches over a bounded channel, so a fast server cannot fill
   memory while the UI is busy. A driver waits while the channel is full.
 - Each query has a row limit (default 1,000). The UI says when it was reached.
+- One value is loaded up to 10 MB, and all rows of a query up to 256 MB. See
+  [Size limits](#size-limits).
 - Every running query can be cancelled, and cancelling reaches the server.
 - Every request carries an identity. A late answer for a closed tab or an older
   request is dropped.
@@ -84,10 +86,44 @@ Server driver reads on and drops the rows. Stopping the query instead would
 skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
 it ends or the user cancels it. MongoDB runs no statement with side effects, so its
-driver closes the cursor at the limit.
+driver closes the cursor at the limit. SQLite says which statements only read, and those end at the
+limit too.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
+
+### Size limits
+
+The number of rows says nothing about memory: one value can have 2 GB. See
+[decision 19](decisions/0019-size-limits.md).
+
+- `QueryRequest::value_limit`: a longer value arrives as `Value::Cut`, with its start
+  and its whole size. The SQL Server driver never holds the rest in memory. A document
+  of MongoDB has at most 16 MB, so nothing in it is cut. SQLite copies only the start. The
+  library for PostgreSQL loads each value whole, so there the rest is dropped after its row
+  arrived (`Value::cut_to`).
+- `QueryRequest::size_limit`: `QueryOutput` adds up what the rows take in memory. Past it
+  the result ends as at the row limit, with `SizeLimitReached`.
+- A batch is sent after 4 MB even if it is not full.
+- An export has no limits (`QueryRequest::complete`), because its rows go to the disk. It
+  still holds each value whole, one batch at a time.
+- Rows to edit are never cut short: if they are too large together, loading them is an
+  error. A value above 2 MB is cut, and can be neither changed nor copied there.
+- Whatever handles a `Value` must not pass on the start of a cut one as if it were whole.
+- Drawing a cell must not depend on the size of its value or its document.
+  `ResultTable` looks at the start of a text, and knows where the fields of each document are.
+
+### Dropped connections
+
+- The error says that the connection was lost and why. If the query was not certain only
+  to read, the tab adds that its changes may or may not be saved. Rows that arrived stay.
+- The tab connects again by itself, once, and never runs the query again. If that fails, it
+  shows why, with "Connect Again".
+- A network that goes away says nothing. The connection to SQL Server asks after 30 quiet
+  seconds (TCP keepalive), so a waiting query fails after about a minute. A query that is
+  sent on a connection that is already dead can wait longer, until the system gives up;
+  cancelling ends it within five seconds. MongoDB's driver watches its servers itself.
+- `tests/shared/proxy.rs` stands between a driver and its server to cut the connection.
 
 ### Scripts for SQL Server
 
@@ -106,6 +142,12 @@ and never inside a string, a quoted name or a comment.
 `INSERT`, `UPDATE`, `DELETE` and `MERGE` add a message such as `5 rows inserted`,
 also inside a procedure or a trigger. `SET NOCOUNT ON` turns that off.
 
+### Scripts for PostgreSQL
+
+`postgres/statements.rs` splits the text at `;`, but not inside text, names, comments,
+`$$ … $$`, brackets or a `BEGIN ATOMIC` body. Each statement is sent alone and the first
+error ends the script. See [decision 21](decisions/0021-postgresql.md).
+
 ### Queries for MongoDB
 
 `mongo/shell.rs` reads shell syntax such as `db.users.find({})`, and `mongo.rs` runs it.
@@ -115,6 +157,11 @@ the user chooses above it; `db.getSiblingDB("other")` names another one.
 
 If the user may not list all databases, the explorer shows those the server names
 to them and the one from the connection.
+
+### Scripts for SQLite
+
+SQLite itself splits the text into statements (`sqlite/script.rs`), so a trigger with several in
+it stays whole. The first error ends the script. See [decision 20](decisions/0020-sqlite.md).
 
 ## Saved connections
 
@@ -138,12 +185,14 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
   the saved one, which is read only if the user presses Test.
 - MongoDB allows a connection without a user. It has no password, and the keychain is
   not touched. Removing the user deletes the saved password.
+- A connection to SQLite is a file: `host` is the path and `port` is 0
+  (`DatabaseKind::is_file`). The form asks only for the file and a name.
 - A password is read only when connecting, by `Connections::open`, because the
   system may ask the user. A missing password is an error with its own message.
 
 ### Server names and connection strings
 
-`sql_server/address.rs` and `mongo/address.rs` read both. The text itself says which
+`sql_server/address.rs`, `mongo/address.rs` and `postgres/address.rs` read both. The text itself says which
 database it is for, so pasting also chooses the kind of a new connection.
 
 - For SQL Server, the Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
@@ -160,6 +209,7 @@ database it is for, so pasting also chooses the kind of a new connection.
   counts as missing.
 - For MongoDB, several servers of a replica set stand in the Server field with commas
   between them. An address that is typed is read at Test or Save, not before its end.
+- For PostgreSQL it can be `postgresql://…`, `host=… dbname=…` or `Host=…;Database=…`.
 
 ### Connecting to SQL Server
 
@@ -179,6 +229,17 @@ driver finds servers in the background and keeps trying, so the module watches w
 each server answers and ends early when all of them fail. Errors name the cause and
 what to do, for example that Atlas does not allow this address. See
 [decision 13](decisions/0013-mongodb.md).
+
+### Connecting to PostgreSQL
+
+`postgres/connect.rs` does it, within 15 seconds. A server without encryption is refused
+before anything about the user is sent, unless it is on this machine or "Trust server
+certificate" is on. See [decision 21](decisions/0021-postgresql.md).
+
+### Opening a SQLite file
+
+`sqlite/worker.rs` opens the file and runs every request on a thread that may block. A file that
+is missing or something else is an `ErrorKind::File`. No file is created.
 
 ### Editing a connection that is open
 
@@ -299,7 +360,8 @@ run in the status bar of the window.
   in the explorer, a lost connection is noticed at the next request.
 - Open tabs are kept on disk and come back at the next start, without connecting
   or reading a password. See "Tabs and files" below.
-- Colours for SQL and shell syntax come from the driver, see
+- Colours for SQL and shell syntax come from the driver of the tab's connection, or without
+  one from the first driver with that language, see
   [decision 9](decisions/0009-highlighting.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.

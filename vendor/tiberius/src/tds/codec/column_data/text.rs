@@ -26,13 +26,10 @@ where
             let encoder = collation.encoding()?;
             let text_len = src.read_u32_le().await? as usize;
             let mut buf = Vec::new();
-            crate::sql_read_bytes::read_bytes_into(src, &mut buf, text_len, super::MAX_PREALLOC)
+            crate::sql_read_bytes::read_value_into(src, &mut buf, text_len, super::MAX_PREALLOC)
                 .await?;
 
-            encoder
-                .decode_without_bom_handling_and_without_replacement(buf.as_ref())
-                .ok_or_else(|| Error::Encoding("invalid sequence".into()))?
-                .to_string()
+            super::decode_text(encoder, &buf, src.context().is_cut())?
         }
         // NTEXT
         None => {
@@ -48,8 +45,12 @@ where
             // Bulk-read the raw UTF-16LE bytes, then decode them as u16 code
             // units (like string.rs), instead of one packet-aware u16 per poll.
             let mut raw = Vec::new();
-            crate::sql_read_bytes::read_bytes_into(src, &mut raw, byte_len, super::MAX_PREALLOC)
+            crate::sql_read_bytes::read_value_into(src, &mut raw, byte_len, super::MAX_PREALLOC)
                 .await?;
+
+            if src.context().is_cut() {
+                super::drop_half_character(&mut raw);
+            }
 
             // `byte_len` is guaranteed even (odd lengths are rejected above),
             // so every 2-byte chunk is a complete UTF-16LE code unit.
