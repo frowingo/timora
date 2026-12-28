@@ -33,6 +33,7 @@ simple queries without the app ever freezing.
 - [x] Split a script at `GO`
 - [x] Say how many rows an `INSERT`, `UPDATE`, `DELETE` or `MERGE` changed
 - [x] Copy cells and rows from a result
+- [x] Select rows with Shift from any cell, in a result and in "Edit Data"
 - [x] Export all rows of a result to Excel or CSV, also past the row limit
 - [x] Highlight T-SQL, also while a statement is unfinished
 - [x] Keep open tabs, so they are there again at the next start. Quitting does not
@@ -105,6 +106,9 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 - [x] Tests for very large values and results, and for dropped connections
 - [ ] Tests for slow servers
+- [ ] PostgreSQL: on a busy machine two tests in `tests/postgres/cancel.rs` failed once each.
+  Probably the library does not wait until the server has handled the cancel request, so
+  a late signal can reach the next statement (`Link::stop` in `postgres/link.rs`)
 - [x] Limit the size of a single value and of all rows together. See
   `docs/decisions/0019-size-limits.md`
 - [x] macOS app in a disk image, with a script and a workflow. See `docs/releasing.md`

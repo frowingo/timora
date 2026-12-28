@@ -470,6 +470,12 @@ choice stays for the next run. Both come from the same loaded documents in
 `ResultTable::part` returns some or all loaded cells of a result, with the full
 values and not what a cell shows. Copying uses only that.
 
+A click selects one cell, and one with Shift all rows up to there, from any cell or
+number of a row. The kit has no rows that start at a cell, so `query/row_range.rs`
+remembers the row of the last plain click and tells the kit which rows to select. The
+rows of "Edit Data" (`query/table_tab/rows.rs`) do the same, and copying takes what was
+typed there but not saved. A click with Shift does not edit a cell or open JSON.
+
 An export has all rows. If they are loaded, they are written without the server.
 If the row limit was reached, `query/export_all.rs` runs the query again:
 

@@ -678,6 +678,22 @@ impl Ui {
         result
     }
 
+    /// The key is up again before the table has told anybody about the click.
+    pub fn shift_click_at(
+        &self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut TestAppContext,
+    ) {
+        self.with(cx, |window, cx| {
+            shift_click_at(position, window, cx);
+            hold(gpui_kit::Modifiers::none(), window, cx);
+        });
+    }
+
+    pub fn hold(&self, modifiers: gpui_kit::Modifiers, cx: &mut TestAppContext) {
+        self.with(cx, |window, cx| hold(modifiers, window, cx));
+    }
+
     pub fn click(&self, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) {
         let id = id.into();
         self.with(cx, |window, cx| window.click(id, cx));
@@ -882,4 +898,32 @@ pub fn click_at(position: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window
     window.pointer_move(position, None, cx);
     window.pointer_down(position, gpui_kit::MouseButton::Left, cx);
     window.pointer_up(position, gpui_kit::MouseButton::Left, cx);
+}
+
+fn shift_click_at(position: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut App) {
+    let (button, modifiers) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::shift());
+    window.pointer_move(position, None, cx);
+    let down = gpui_kit::MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(gpui_kit::PlatformInput::MouseDown(down), cx);
+    let up = gpui_kit::MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    };
+    window.dispatch_event(gpui_kit::PlatformInput::MouseUp(up), cx);
+}
+
+fn hold(modifiers: gpui_kit::Modifiers, window: &mut Window, cx: &mut App) {
+    let change = gpui_kit::ModifiersChangedEvent {
+        modifiers,
+        capslock: Default::default(),
+    };
+    window.dispatch_event(gpui_kit::PlatformInput::ModifiersChanged(change), cx);
 }

@@ -36,7 +36,7 @@ use super::{
     export::{self, FileKind, Saved, Unfinished},
     json_view::JsonView,
     result::{FIELD_LIMIT, Items, OpenJson, Part, ResultTable},
-    text_file,
+    row_range, text_file,
 };
 
 /// More results than this get a menu, because their tabs do not fit.
@@ -351,6 +351,7 @@ impl Output {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        table.update(cx, |table, cx| row_range::follow(table, event, cx));
         match *event {
             TableEvent::RightClickedRow(Some(row)) => table.update(cx, |table, cx| {
                 if !table.is_row_selected(row, cx) {
@@ -830,12 +831,12 @@ impl Output {
                 Some(ResultView {
                     json: Some(json), ..
                 }) if self.as_json => return json.clone().into_any_element(),
-                Some(ResultView { table, .. }) => {
-                    let table = DataTable::new(table)
+                Some(ResultView { table: shown, .. }) => {
+                    let table = DataTable::new(shown)
                         .with_size(px(28.))
                         .bordered(false)
                         .accessibility_label(format!("Result {}", index + 1));
-                    return div()
+                    return row_range::watch(div(), shown)
                         .size_full()
                         .text_sm()
                         .on_action(cx.listener(|this, _: &CopyResult, _, cx| {

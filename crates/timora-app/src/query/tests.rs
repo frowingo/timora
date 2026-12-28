@@ -684,6 +684,79 @@ fn cells_and_rows_can_be_copied(cx: &mut TestAppContext) {
     assert_copied(&ui, "id\tname\n2\t\n3\tc", cx);
 }
 
+fn click_cell(ui: &Ui, cell: &str, shift: bool, cx: &mut TestAppContext) {
+    let center = cell_center(ui, cell, cx);
+    match shift {
+        true => ui.shift_click_at(center, cx),
+        false => ui.with(cx, |window, cx| click_at(center, window, cx)),
+    }
+}
+
+fn copy(ui: &Ui, cx: &mut TestAppContext) {
+    ui.with(cx, |window, cx| window.press("secondary-c", cx));
+}
+
+#[gpui_kit::test]
+fn a_click_with_shift_selects_the_rows_between(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = setup(cx);
+    let script = "columns id,name\nrow 1,a\nrow 2,b\nrow 3,{\"x\": 1}\nrow 4,d\nrow 5,NULL";
+    run(&ui, script, cx);
+    wait_for_status(&ui, "Completed · 5 rows · ", cx);
+
+    // From any cell to any other.
+    click_cell(&ui, "b", false, cx);
+    click_cell(&ui, "4", true, cx);
+    copy(&ui, cx);
+    let json = "\"{\"\"x\"\": 1}\"";
+    assert_copied(&ui, &format!("2\tb\n3\t{json}\n4\td"), cx);
+    // Another one starts at the same row, also upwards.
+    click_cell(&ui, "1", true, cx);
+    copy(&ui, cx);
+    assert_copied(&ui, "1\ta\n2\tb", cx);
+    // The keyboard goes on from there.
+    ui.with(cx, |window, cx| window.press("shift-down", cx));
+    copy(&ui, cx);
+    assert_copied(&ui, "2\tb", cx);
+
+    // On JSON it does not open a tab.
+    let titles = ui.with(cx, |window, _| window.find_all_by_role(Role::Tab).len());
+    click_cell(&ui, "a", false, cx);
+    let link = ui.with(cx, |window, _| {
+        window.find(("open-json", 1usize)).bounds().center()
+    });
+    ui.shift_click_at(link, cx);
+    copy(&ui, cx);
+    assert_copied(&ui, &format!("1\ta\n2\tb\n3\t{json}"), cx);
+    let now = ui.with(cx, |window, _| window.find_all_by_role(Role::Tab).len());
+    assert_eq!(now, titles);
+
+    // A click without Shift is about one cell again.
+    click_cell(&ui, "d", false, cx);
+    copy(&ui, cx);
+    assert_copied(&ui, "d", cx);
+
+    // From a cell to the number of a row, and to the strip before it.
+    let number = |row: usize| ("row-number", row);
+    let center = ui.with(cx, |window, _| window.find(number(4)).bounds().center());
+    ui.shift_click_at(center, cx);
+    copy(&ui, cx);
+    assert_copied(&ui, "4\td\n5\t", cx);
+    click_cell(&ui, "d", false, cx);
+    let strip = ui.with(cx, |window, _| {
+        let row = window.find_all_by_role(Role::Row);
+        let row = row.get(1).expect("a second row").bounds();
+        gpui_kit::point(row.left() + px(5.), row.center().y)
+    });
+    ui.shift_click_at(strip, cx);
+    copy(&ui, cx);
+    assert_copied(&ui, &format!("2\tb\n3\t{json}\n4\td"), cx);
+    // From the number of a row to a cell.
+    ui.click(number(0), cx);
+    click_cell(&ui, "2", true, cx);
+    ui.with(cx, |window, cx| window.press("secondary-shift-c", cx));
+    assert_copied(&ui, "id\tname\n1\ta\n2\tb", cx);
+}
+
 /// Answers the save dialog once it is there.
 fn choose_path(ui: &Ui, path: Option<std::path::PathBuf>, cx: &mut TestAppContext) {
     let started = std::time::Instant::now();

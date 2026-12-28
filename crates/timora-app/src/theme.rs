@@ -231,6 +231,9 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
 /// The kit makes the colour of a selected row in a list almost transparent, for
 /// lists where it lies above the text. Here it is below, so the colour of the
 /// design can be used as it is. Every change of the theme resets it.
+///
+/// In a table the same colour also lies above the text of a selected cell. There a
+/// transparent one that is strong enough looks like the one of the design.
 fn fill_selection(cx: &mut App) {
     let theme = cx.theme();
     let config = match theme.is_dark() {
@@ -239,9 +242,15 @@ fn fill_selection(cx: &mut App) {
     };
     let color = config.colors.list_active.as_deref();
     let color = color.and_then(|color| Hsla::parse_hex(color).ok());
+    let list = color.unwrap_or(theme.list_active);
+    let strength = if theme.is_dark() { 0.25 } else { 0.18 };
+    let table = theme.table_active_border.alpha(strength);
     // Setting it is a change too.
-    if let Some(color) = color.filter(|color| *color != theme.list_active) {
-        Theme::global_mut(cx).list_active = color;
+    if (list, table) != (theme.list_active, theme.table_active) {
+        let theme = Theme::global_mut(cx);
+        theme.list_active = list;
+        theme.table_active = table;
+        theme.tokens.table_active = table.into();
     }
 }
 
@@ -364,9 +373,13 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(cx.theme().list_active.a, 1.);
+            assert_eq!(cx.theme().table_active.a, 0.18);
             Theme::change(ThemeMode::Dark, None, cx);
         });
-        cx.update(|cx| assert_eq!(cx.theme().list_active.a, 1.));
+        cx.update(|cx| {
+            assert_eq!(cx.theme().list_active.a, 1.);
+            assert_eq!(cx.theme().table_active.a, 0.25);
+        });
 
         let choice = ThemeChoice::load(Some(path.clone()));
         assert_eq!(choice.theme, AppTheme::Monarch);

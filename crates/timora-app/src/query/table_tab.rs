@@ -32,6 +32,7 @@ use tokio::sync::oneshot;
 use super::{
     CopyResult, Place, RunQuery,
     result::Items,
+    row_range,
     tab::{Origin, picker, scrolling},
 };
 use crate::connections::{Connections, Problem, SavedConnection};
@@ -84,6 +85,7 @@ pub struct TableTab {
     _typing: Subscription,
     /// The bar shows whether there are changes.
     _editing: Option<Subscription>,
+    _selecting: Option<Subscription>,
 }
 
 #[derive(Default)]
@@ -154,6 +156,7 @@ impl TableTab {
             added: false,
             _typing: typing,
             _editing: None,
+            _selecting: None,
         };
         tab.start(Job::Load(Vec::new()), window, cx);
         tab
@@ -476,8 +479,13 @@ impl TableTab {
                 .col_selectable(false)
                 .sortable(false)
                 .cell_selectable(true)
+                .multiple(true)
         });
         self._editing = Some(cx.observe(&table, |_, _, cx| cx.notify()));
+        let selecting = cx.subscribe(&table, |_, table, event, cx| {
+            table.update(cx, |table, cx| row_range::follow(table, event, cx));
+        });
+        self._selecting = Some(selecting);
         self.show(Content::Rows(table), window, cx);
     }
 
@@ -866,7 +874,7 @@ impl TableTab {
                 .into_any_element(),
             Content::Rows(table) => {
                 let (edit, copy) = (table.clone(), table.clone());
-                div()
+                row_range::watch(div(), table)
                     .size_full()
                     .text_sm()
                     .key_context(rows::KEY_CONTEXT)
