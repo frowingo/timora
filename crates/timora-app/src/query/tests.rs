@@ -18,6 +18,7 @@ use crate::{
 mod columns;
 mod cosmos;
 mod edit;
+mod folding;
 mod mongo;
 mod past;
 mod postgres;

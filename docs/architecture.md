@@ -475,6 +475,24 @@ choice stays for the next run. Both come from the same loaded documents in
   tab asks nothing until the text is changed (`Document::copy_of`).
 - SQL Server cuts the result of `FOR JSON` into several rows. They are put together.
 
+### Folding JSON
+
+Arrays and objects fold in the JSON of a result, in tabs of the type JSON and in files that
+are only shown. Other kinds of text do not. The editor draws the arrows and hides the
+lines; `query/folding.rs` finds the brackets without a grammar, and the highlighter of
+the editor hands them over.
+
+- Two brackets belong together by what is between them alone, so an edit changes only
+  ranges that touch its lines. The editor keeps the others and relies on this. An open
+  bracket that is not closed yet does not fold, and what is around it does not either.
+- The text stays whole: copying and saving take folded lines along.
+- A search opens what hides a match. A click with Shift and Option opens what is folded
+  between the two places, so nobody types into lines they cannot see.
+- With 4 MB in a release build, finding the ranges takes 6 ms and a typed character
+  about 20 ms. While one fold hides hundreds of thousands of lines each frame is slow
+  (56 ms for all of 4 MB, 140 ms for 10 MB), because the editor goes through all hidden
+  lines. That is in the kit.
+
 ### Copying and exporting
 
 `ResultTable::part` returns some or all loaded cells of a result, with the full

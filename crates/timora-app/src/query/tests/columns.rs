@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use super::*;
 
-const KEYS: Modifiers = Modifiers {
+pub(super) const KEYS: Modifiers = Modifiers {
     shift: true,
     alt: true,
     control: false,
@@ -15,19 +15,24 @@ const KEYS: Modifiers = Modifiers {
     function: false,
 };
 
-struct Page {
-    window: WindowHandle<Root>,
-    editor: Entity<EditorState>,
+pub(super) struct Page {
+    pub window: WindowHandle<Root>,
+    pub tab: Entity<QueryTab>,
+    pub editor: Entity<EditorState>,
 }
 
 impl Page {
-    fn new(text: &str, cx: &mut TestAppContext) -> Self {
+    pub fn new(text: &str, cx: &mut TestAppContext) -> Self {
         let (window, pane) = open_pane(cx);
-        let editor = cx.update(|cx| {
-            let query = pane.read(cx).tabs[0].view.query().expect("a query");
-            query.read(cx).editor.clone()
+        let (tab, editor) = cx.update(|cx| {
+            let tab = pane.read(cx).tabs[0].view.query().expect("a query");
+            (tab.clone(), tab.read(cx).editor.clone())
         });
-        let page = Self { window, editor };
+        let page = Self {
+            window,
+            tab,
+            editor,
+        };
         page.with(cx, |window, cx| {
             page.editor.update(cx, |editor, cx| {
                 editor.set_value(text.to_owned(), window, cx);
@@ -37,7 +42,11 @@ impl Page {
         page
     }
 
-    fn with<R>(&self, cx: &mut TestAppContext, work: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    pub fn with<R>(
+        &self,
+        cx: &mut TestAppContext,
+        work: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
         let result = cx.update_window(self.window.into(), |_, window, cx| {
             window.render_frame(cx);
             work(window, cx)
@@ -46,16 +55,16 @@ impl Page {
         result.expect("the window is open")
     }
 
-    fn text(&self, cx: &mut TestAppContext) -> String {
+    pub fn text(&self, cx: &mut TestAppContext) -> String {
         cx.update(|cx| self.editor.read(cx).text().to_string())
     }
 
-    fn selections(&self, cx: &mut TestAppContext) -> Vec<std::ops::Range<usize>> {
+    pub fn selections(&self, cx: &mut TestAppContext) -> Vec<std::ops::Range<usize>> {
         let selections = cx.update(|cx| self.editor.read(cx).selections());
         selections.into_iter().map(|(range, _)| range).collect()
     }
 
-    fn put(&self, offset: usize, cx: &mut TestAppContext) {
+    pub fn put(&self, offset: usize, cx: &mut TestAppContext) {
         self.with(cx, |_, cx| {
             self.editor.update(cx, |editor, cx| {
                 editor.set_selected_range(offset..offset, cx)
@@ -64,12 +73,12 @@ impl Page {
     }
 
     /// Where a place in the text is on the screen. Leaves the cursor there.
-    fn place(&self, offset: usize, cx: &mut TestAppContext) -> Point<Pixels> {
+    pub fn place(&self, offset: usize, cx: &mut TestAppContext) -> Point<Pixels> {
         self.put(offset, cx);
         self.on_screen(offset, cx)
     }
 
-    fn on_screen(&self, offset: usize, cx: &mut TestAppContext) -> Point<Pixels> {
+    pub fn on_screen(&self, offset: usize, cx: &mut TestAppContext) -> Point<Pixels> {
         self.with(cx, |_, cx| {
             let bounds = self.editor.read(cx).range_to_bounds(&(offset..offset));
             let bounds = bounds.expect("a visible place");
@@ -77,7 +86,7 @@ impl Page {
         })
     }
 
-    fn mouse(&self, way: &[Point<Pixels>], modifiers: Modifiers, cx: &mut TestAppContext) {
+    pub fn mouse(&self, way: &[Point<Pixels>], modifiers: Modifiers, cx: &mut TestAppContext) {
         let (button, click_count) = (MouseButton::Left, 1);
         let (Some(&first), Some(&last)) = (way.first(), way.last()) else {
             return;
@@ -108,17 +117,17 @@ impl Page {
     }
 
     /// Puts the cursor at `from`, and clicks at `to`.
-    fn block(&self, from: usize, to: usize, cx: &mut TestAppContext) {
+    pub fn block(&self, from: usize, to: usize, cx: &mut TestAppContext) {
         let to = self.place(to, cx);
         self.put(from, cx);
         self.mouse(&[to], KEYS, cx);
     }
 
-    fn input(&self, text: &str, cx: &mut TestAppContext) {
+    pub fn input(&self, text: &str, cx: &mut TestAppContext) {
         self.with(cx, |window, cx| window.input(text, cx));
     }
 
-    fn press(&self, key: &str, cx: &mut TestAppContext) {
+    pub fn press(&self, key: &str, cx: &mut TestAppContext) {
         self.with(cx, |window, cx| window.press(key, cx));
     }
 }

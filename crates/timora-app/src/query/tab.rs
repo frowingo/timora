@@ -30,7 +30,7 @@ use super::{
     container::Containers,
     document::Document,
     export_all::{FullExport, Sent},
-    highlight,
+    folding, highlight,
     kind::Kind,
     output::{ExportAll, Hint, Output, Phase, ShowJson},
 };
@@ -65,7 +65,7 @@ pub struct QueryTab {
     pub(super) export: Option<FullExport>,
     pub(super) notice: Option<Notice>,
     hides_results: bool,
-    _changes: [Subscription; 5],
+    _changes: [Subscription; 6],
 }
 
 /// What concerns more than the tab.
@@ -230,9 +230,10 @@ impl QueryTab {
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .line_number(true)
-                // Without a grammar there is nothing to fold.
+                // Only JSON has parts that fold, see `set_kind`.
                 .folding(false);
             editor.set_highlighter_factory(highlighting, cx);
+            folding::show_dots(&mut editor, cx);
             editor
         });
         let typing = cx.subscribe_in(
@@ -244,6 +245,7 @@ impl QueryTab {
                 }
             },
         );
+        let search = folding::open_matches(&editor, cx);
         let mut tab = Self {
             number,
             named: None,
@@ -260,7 +262,7 @@ impl QueryTab {
             export: None,
             notice: None,
             hides_results: false,
-            _changes: [export_all, show_json, hint, follow, typing],
+            _changes: [export_all, show_json, hint, follow, typing, search],
             connections,
         };
         // The other tab may still use details from before a change.
@@ -269,7 +271,7 @@ impl QueryTab {
             // It never had the connection that is gone.
             tab.notice = None;
         }
-        tab.set_kind(tab.query_kind(), cx);
+        tab.set_kind(tab.query_kind(), window, cx);
         tab
     }
 
@@ -284,7 +286,7 @@ impl QueryTab {
         self.leave_connection();
         self.target = Some(target);
         self.set_text(text, window, cx);
-        self.set_kind(self.query_kind(), cx);
+        self.set_kind(self.query_kind(), window, cx);
         self.run(window, cx);
     }
 
@@ -312,7 +314,7 @@ impl QueryTab {
         self.document.has_run();
         self.document
             .is_copy_of(self.editor.read(cx).text().clone());
-        self.set_kind(Kind::of_database(query.kind), cx);
+        self.set_kind(Kind::of_database(query.kind), window, cx);
         cx.notify();
     }
 
@@ -656,7 +658,7 @@ impl QueryTab {
         self.databases.clear();
         self.containers = None;
         self.notice = None;
-        self.set_kind(self.document.kind, cx);
+        self.set_kind(self.document.kind, window, cx);
         // Now rather than at the first run, to offer the databases.
         self.connect(None, window, cx);
     }

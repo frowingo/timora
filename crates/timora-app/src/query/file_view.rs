@@ -10,8 +10,8 @@ use std::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, Render, RenderImage, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, TestSupportExt as _,
-    Window,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _,
         button::Button,
@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader};
 
-use super::text_file;
+use super::{folding, highlight, kind::Kind, text_file};
 use crate::files::reveal_label;
 
 /// Not every graphics card takes more, and no screen shows more.
@@ -35,6 +35,7 @@ pub struct FileView {
     path: PathBuf,
     focus: FocusHandle,
     shown: Shown,
+    search: Option<Subscription>,
     _loading: Task<()>,
 }
 
@@ -78,6 +79,7 @@ impl FileView {
             path,
             focus: cx.focus_handle(),
             shown: Shown::Nothing,
+            search: None,
             _loading: cx.spawn_in(window, async move |this, cx| {
                 let loaded = load.await;
                 // Fails only when the tab was closed.
@@ -93,6 +95,8 @@ impl FileView {
         cx: &mut Context<Self>,
     ) {
         let had_focus = self.focus.is_focused(window);
+        // The start of a query has no colours, only JSON does.
+        let kind = Kind::of_file(&self.path).unwrap_or(Kind::Text);
         self.shown = match loaded {
             Ok(Loaded::Picture { image, about }) => Shown::Picture {
                 image: Arc::new(image),
@@ -103,8 +107,10 @@ impl FileView {
                     // Wrapping a text of this size blocks the window for seconds.
                     let mut editor = EditorState::new(window, cx)
                         .line_number(true)
-                        .folding(false)
+                        .folding(kind == Kind::Json)
                         .soft_wrap(false);
+                    editor.set_highlighter_factory(highlight::factory(kind, None), cx);
+                    folding::show_dots(&mut editor, cx);
                     editor.set_value(text, window, cx);
                     editor
                 }),
@@ -119,6 +125,9 @@ impl FileView {
                 about: error.into(),
             },
         };
+        if let Shown::Text { editor, .. } = &self.shown {
+            self.search = Some(folding::open_matches(editor, cx));
+        }
         if had_focus {
             self.focus_handle(cx).focus(window, cx);
         }

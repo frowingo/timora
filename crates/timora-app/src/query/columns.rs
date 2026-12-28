@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 
+use super::folding;
 use gpui_kit::{
     Context, Entity, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
     component::input::{EditorState, Rope, RopeExt as _},
@@ -56,6 +57,10 @@ impl Columns {
         editor.update(cx, |editor, cx| {
             let end = editor.cursor();
             let block = block(editor.text(), start, end);
+            // Nobody should type into lines that are hidden.
+            let row = |offset| editor.text().offset_to_point(offset).row;
+            let rows = row(start.min(end))..row(start.max(end)) + 1;
+            folding::open_lines(editor, rows, cx);
             editor.set_selections(block, cx);
             self.last = Some((start, editor.cursor()));
             cx.notify();

@@ -7,6 +7,7 @@ mod document;
 mod export;
 mod export_all;
 mod file_view;
+mod folding;
 mod highlight;
 mod json;
 mod json_view;
