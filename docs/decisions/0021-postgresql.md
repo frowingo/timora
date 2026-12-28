@@ -21,7 +21,10 @@ put all of it into one transaction, where `CREATE DATABASE` and `VACUUM` are not
 taken. So messages stand between the right rows, and a slow reader slows the server.
 
 **Cancelling.** The signal goes over a second connection. It can arrive too early or too
-late, and the server does not say which. So the driver asks `SELECT 1` after it, sends the
+late, and the server does not say which. The server closes that connection once it has
+passed the signal on, and the driver waits for this (`postgres/signal.rs`), which the
+library does not: a late signal stopped the next statement. Then the driver asks
+`SELECT 1`, sends the
 signal again every half second, and uses the connection only if that question was
 answered. Without an answer in five seconds the connection is closed.
 

@@ -15,13 +15,14 @@ use tokio_postgres::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    tls::{Stream, Tls},
-    value,
-};
+use super::{signal::Server, tls::Stream, value};
 
 /// How long the server may take to confirm that it stopped a statement.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long to wait for the end of one signal. Something between Timora and the server
+/// may never close its connection.
+const SIGNAL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// When to ask again. The first signal does nothing if it arrives before the
 /// statement does.
@@ -37,7 +38,7 @@ pub(super) type TextRow = Vec<Option<String>>;
 pub(super) struct Link {
     client: Client,
     wire: Wire,
-    tls: Tls,
+    server: Server,
     pub database: String,
 }
 
@@ -86,8 +87,8 @@ pub(super) struct LimitedRows {
 impl Link {
     pub async fn start(
         client: Client,
-        connection: Connection<Socket, Stream>,
-        tls: Tls,
+        connection: Connection<Socket, Stream<Socket>>,
+        server: Server,
     ) -> Result<Self, Error> {
         let mut wire = Wire {
             connection,
@@ -109,7 +110,7 @@ impl Link {
         });
         Ok(Self {
             wire,
-            tls,
+            server,
             database: database.unwrap_or_default().to_owned(),
             client,
         })
@@ -194,12 +195,11 @@ impl Link {
         let stopping = async {
             loop {
                 let token = self.client.cancel_token();
-                // On a connection of its own.
-                if token.cancel_query(self.tls.clone()).await.is_err() {
+                if let Ok(false) = timeout(SIGNAL_TIMEOUT, self.server.stop(&token)).await {
                     return false;
                 }
                 // The answer to another question proves that the old one is over. It
-                // must not be stopped by a late signal either.
+                // must not be stopped by an earlier signal either.
                 let mut asking = pin!(self.client.simple_query("SELECT 1"));
                 let answer = loop {
                     let step = tokio::select! {
@@ -233,7 +233,7 @@ impl Link {
 /// rows it has read before are taken, and the order of the server stays. It also means
 /// that nothing is read while no request runs.
 struct Wire {
-    connection: Connection<Socket, Stream>,
+    connection: Connection<Socket, Stream<Socket>>,
     /// Came after whatever the current request has not taken yet.
     waiting: VecDeque<Result<ServerMessage, Error>>,
 }

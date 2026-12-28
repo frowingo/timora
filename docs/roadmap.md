@@ -108,9 +108,8 @@ Icon, themes and window as described in `docs/design/README.md`.
 
 - [x] Tests for very large values and results, and for dropped connections
 - [ ] Tests for slow servers
-- [ ] PostgreSQL: on a busy machine two tests in `tests/postgres/cancel.rs` failed once each.
-  Probably the library does not wait until the server has handled the cancel request, so
-  a late signal can reach the next statement (`Link::stop` in `postgres/link.rs`)
+- [x] PostgreSQL: a cancelled query can no longer stop the one after it, which happened when
+  the signal was late (`postgres/signal.rs`)
 - [x] Limit the size of a single value and of all rows together. See
   `docs/decisions/0019-size-limits.md`
 - [x] macOS app in a disk image, with a script and a workflow. See `docs/releasing.md`
