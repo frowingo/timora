@@ -40,6 +40,8 @@ use crate::{
 
 #[path = "../../timora-drivers/tests/sql_server/container.rs"]
 pub mod container;
+#[path = "../../timora-drivers/tests/cosmos/container.rs"]
+pub mod cosmos_container;
 #[path = "../../timora-drivers/tests/mongo/container.rs"]
 pub mod mongo_container;
 #[path = "../../timora-drivers/tests/postgres/container.rs"]
@@ -246,6 +248,9 @@ impl Driver for FakeDriver {
             default_schema: Some("dbo"),
             estimated_row_counts: true,
             query_language: QueryLanguage::Sql,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 
@@ -752,7 +757,10 @@ impl Ui {
             let rows = window.find_all_by_role(gpui_kit::Role::TreeItem);
             let mut rows = rows.iter().skip_while(|row| row.label() != Some(database));
             let folder = rows.nth(1).expect("no folders");
-            assert!(matches!(folder.label(), Some("Tables" | "Collections")));
+            assert!(matches!(
+                folder.label(),
+                Some("Tables" | "Collections" | "Containers")
+            ));
             let center = folder.bounds().center();
             click_at(center, window, cx);
         });

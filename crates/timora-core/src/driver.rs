@@ -113,6 +113,10 @@ pub trait Connection: Send {
         Err(DriverError::unsupported("changing the database"))
     }
 
+    /// Makes later queries run on this table, for a database whose queries do not name
+    /// it ([`Capabilities::queries_one_table`]).
+    fn use_table(&mut self, _name: Option<&str>) {}
+
     /// The databases this user can open. With [`Reach::Database`] it can also
     /// name others, because only opening one shows whether that works.
     async fn list_databases(
@@ -210,6 +214,13 @@ pub struct Capabilities {
     /// The server keeps row counts that are cheap to read.
     pub estimated_row_counts: bool,
     pub query_language: QueryLanguage,
+    /// A query does not say which table it is for, so the user chooses one next to the
+    /// database.
+    pub queries_one_table: bool,
+    /// [`Connection::read_rows`] and [`Connection::save_rows`] work.
+    pub edits_rows: bool,
+    /// Every query costs money, so the interface asks before it runs one again.
+    pub charges_for_queries: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +246,9 @@ pub struct QueryRequest {
     pub only_result: Option<usize>,
     /// Run on this database, and go back to the current one afterwards.
     pub database: Option<String>,
+    /// The table it is for, if queries do not name one
+    /// ([`Capabilities::queries_one_table`]).
+    pub table: Option<String>,
 }
 
 impl QueryRequest {
@@ -246,6 +260,7 @@ impl QueryRequest {
             size_limit: DEFAULT_SIZE_LIMIT,
             only_result: None,
             database: None,
+            table: None,
         }
     }
 
@@ -259,6 +274,7 @@ impl QueryRequest {
             size_limit: usize::MAX,
             only_result: Some(result),
             database,
+            table: None,
         }
     }
 }

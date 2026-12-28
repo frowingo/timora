@@ -59,6 +59,9 @@ impl Driver for MongoDb {
             default_schema: None,
             estimated_row_counts: true,
             query_language: QueryLanguage::MongoDb,
+            queries_one_table: false,
+            edits_rows: true,
+            charges_for_queries: false,
         }
     }
 

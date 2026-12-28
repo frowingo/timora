@@ -139,6 +139,7 @@ fn the_colours_follow_the_connection(cx: &mut TestAppContext) {
             let target = tab::Target {
                 connection,
                 database: None,
+                table: None,
             };
             tab.update(cx, |tab, cx| {
                 tab.start(target, "SELECT 1".into(), window, cx);

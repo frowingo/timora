@@ -41,6 +41,8 @@ pub enum QueryEvent {
     /// The rows take too much memory, so there are only this many. The rest is dropped,
     /// as for [`RowLimitReached`](Self::RowLimitReached).
     SizeLimitReached(usize),
+    /// What the query has cost so far, in request units.
+    Charged(f64),
 }
 
 /// Text the server sent besides the results.
@@ -199,6 +201,16 @@ impl QueryOutput {
                 QueryEvent::Message(message)
             })
             .await
+    }
+
+    /// Reports what the query has cost so far, in request units.
+    pub async fn charged(&mut self, units: f64) -> Result<(), Interrupted> {
+        self.sink.query(QueryEvent::Charged(units)).await
+    }
+
+    /// The most rows of the whole query that are delivered.
+    pub fn row_limit(&self) -> usize {
+        self.row_limit
     }
 
     /// Whether further rows are dropped. A driver whose queries only read, and

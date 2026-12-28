@@ -1,6 +1,7 @@
 //! Open queries, in tabs.
 
 mod closing;
+mod container;
 mod document;
 mod export;
 mod export_all;
@@ -499,9 +500,16 @@ impl QueryPane {
         let Some(tab) = self.active().cloned() else {
             return;
         };
+        let can = self
+            .connections
+            .read(cx)
+            .capabilities(browse.connection.kind);
         let target = Target {
             connection: browse.connection.clone(),
             database: Some(browse.database.clone().into()),
+            table: can
+                .is_some_and(|can| can.queries_one_table)
+                .then(|| SharedString::from(&browse.table.name)),
         };
         tab.update(cx, |tab, cx| {
             tab.start(target, query, window, cx);

@@ -93,6 +93,14 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [x] SQLite driver: connect to a file, list, query, cancel, edit rows. See
   `docs/decisions/0020-sqlite.md`
 
+## Phase 3b: Azure Cosmos DB
+
+- [x] Driver for the NoSQL API: connect with a key or a connection string, browse, query
+  one container, show the request units, export. Read only. See
+  `docs/decisions/0022-cosmos-db.md`
+- [ ] Check it on a real account: the key, the firewall, the units, a container with
+  several partitions
+
 ## Phase 4: v0.1
 
 - [x] Tests for very large values and results, and for dropped connections
