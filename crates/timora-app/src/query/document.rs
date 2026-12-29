@@ -199,7 +199,7 @@ impl QueryTab {
             database: about.database.map(SharedString::from),
             table: about.table.map(SharedString::from),
         });
-        tab.set_kind(about.kind, cx);
+        tab.set_kind(about.kind, window, cx);
         tab.follow_connections(cx);
         tab
     }
@@ -256,7 +256,7 @@ impl QueryTab {
             marked: false,
             clean: vec![Rope::new()],
         });
-        self.set_kind(Kind::Text, cx);
+        self.set_kind(Kind::Text, window, cx);
         self.focus(window, cx);
         cx.notify();
     }
@@ -287,7 +287,7 @@ impl QueryTab {
         if kind.is_query() && !self.target.as_ref().is_some_and(fits) {
             self.leave_connection();
         }
-        self.set_kind(kind, cx);
+        self.set_kind(kind, window, cx);
         let encoding = contents.encoding.map(|encoding| {
             format!(
                 "This file was read as {encoding}. Check that its letters are right. Saving \
@@ -313,7 +313,7 @@ impl QueryTab {
         self.set_text(text, window, cx);
         self.document
             .is_copy_of(self.editor.read(cx).text().clone());
-        self.choose_kind(Some(Kind::Json), cx);
+        self.choose_kind(Some(Kind::Json), window, cx);
         self.notice = invalid.as_ref().map(not_json);
         cx.notify();
     }
@@ -349,12 +349,12 @@ impl QueryTab {
         self.document.compare(&text);
         // Whatever ran on the old text is of no use.
         self.document.work = None;
-        self.find_kind(text, cx);
+        self.find_kind(text, window, cx);
         cx.notify();
     }
 
     /// Looks at the contents of a tab without a file, once the typing pauses.
-    fn find_kind(&mut self, text: Rope, cx: &mut Context<Self>) {
+    fn find_kind(&mut self, text: Rope, window: &mut Window, cx: &mut Context<Self>) {
         let document = &mut self.document;
         if document.file.is_some() || document.decided == Decided::User {
             return;
@@ -362,18 +362,18 @@ impl QueryTab {
         if text.len() == 0 {
             document.decided = Decided::Content;
             let kind = self.query_kind();
-            self.set_kind(kind, cx);
+            self.set_kind(kind, window, cx);
             return;
         }
         if document.decided != Decided::Content {
             return;
         }
-        document.work = Some(cx.spawn(async move |this, cx| {
+        document.work = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let find = cx.background_spawn(async move { Kind::of_text(&text.to_string()) });
             // Without an answer it stays what it is.
             if let Some(kind) = find.await {
-                let _ = this.update(cx, |this, cx| this.set_kind(kind, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.set_kind(kind, window, cx));
             }
         }));
     }
@@ -386,7 +386,7 @@ impl QueryTab {
     }
 
     /// A query is always one for the connection of the tab, if it has one.
-    pub(super) fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    pub(super) fn set_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let kind = match kind.is_query() && self.target.is_some() {
             true => self.query_kind(),
             false => kind,
@@ -404,22 +404,23 @@ impl QueryTab {
             .and_then(|language| connections.highlighter(database, language));
         self.editor.update(cx, |editor, cx| {
             editor.set_highlighter_factory(highlight::factory(kind, highlighter), cx);
+            editor.set_folding(kind == Kind::Json, window, cx);
         });
         cx.notify();
     }
 
     /// `None` lets the contents decide again.
-    fn choose_kind(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
+    fn choose_kind(&mut self, kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
         self.document.work = None;
         match kind {
             Some(kind) => {
                 self.document.decided = Decided::User;
-                self.set_kind(kind, cx);
+                self.set_kind(kind, window, cx);
             }
             None => {
                 self.document.decided = Decided::Content;
                 let text = self.editor.read(cx).text().clone();
-                self.find_kind(text, cx);
+                self.find_kind(text, window, cx);
             }
         }
         cx.notify();
@@ -509,12 +510,12 @@ impl QueryTab {
         });
         let (stamp, path) = written.await;
         let stamp = stamp.map_err(|error| format!("{}: {error}", path.display()))?;
-        let saved = this.update(cx, |this, cx| {
+        let saved = this.update_in(cx, |this, window, cx| {
             // A choice of the user stays.
             if let Some(kind) = Kind::of_file(&path)
                 && this.document.decided != Decided::User
             {
-                this.set_kind(kind, cx);
+                this.set_kind(kind, window, cx);
             }
             this.document.file = Some(OpenFile {
                 path,
@@ -643,12 +644,13 @@ impl QueryTab {
                     .dropdown_menu(move |menu, _, _| {
                         let choice = |label: &'static str, checked, chosen: Option<Kind>| {
                             let tab = tab.clone();
-                            PopupMenuItem::new(label)
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
+                            PopupMenuItem::new(label).checked(checked).on_click(
+                                move |_, window, cx| {
                                     // Fails only when the tab was closed.
-                                    let _ = tab.update(cx, |tab, cx| tab.choose_kind(chosen, cx));
-                                })
+                                    let _ = tab
+                                        .update(cx, |tab, cx| tab.choose_kind(chosen, window, cx));
+                                },
+                            )
                         };
                         let menu = Kind::ALL.iter().filter(fits).fold(menu, |menu, other| {
                             menu.item(choice(other.label(), *other == kind, Some(*other)))

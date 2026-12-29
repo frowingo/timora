@@ -2,8 +2,8 @@
 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
-    Window,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _,
         input::{Editor, EditorState},
@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::{
-    highlight,
+    folding, highlight,
     kind::Kind,
     result::{Items, Part, json_list},
 };
@@ -38,6 +38,7 @@ pub struct JsonView {
     /// Only the first ones, because all together are too long.
     cut_to: Option<Shown>,
     work: Option<Task<()>>,
+    _search: Subscription,
 }
 
 impl JsonView {
@@ -45,12 +46,13 @@ impl JsonView {
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .line_number(true)
-                .soft_wrap(false)
-                .folding(false);
+                .soft_wrap(false);
+            folding::show_dots(&mut editor, cx);
             editor.set_highlighter_factory(highlight::factory(Kind::Json, None), cx);
             editor
         });
         Self {
+            _search: folding::open_matches(&editor, cx),
             editor,
             documents: None,
             cut_to: None,

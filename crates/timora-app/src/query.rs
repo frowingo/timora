@@ -1,11 +1,13 @@
 //! Open queries, in tabs.
 
 mod closing;
+mod columns;
 mod container;
 mod document;
 mod export;
 mod export_all;
 mod file_view;
+mod folding;
 mod highlight;
 mod json;
 mod json_view;
@@ -13,6 +15,7 @@ mod kept;
 mod kind;
 mod output;
 mod result;
+mod row_range;
 mod start;
 mod status;
 mod tab;

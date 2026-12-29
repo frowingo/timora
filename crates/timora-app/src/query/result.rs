@@ -22,7 +22,10 @@ use gpui_kit::{
 };
 use timora_core::{Document, Row, RowCount, Value};
 
-use super::output::copy_menu;
+use super::{
+    output::copy_menu,
+    row_range::{Clicks, RowRange, select_row},
+};
 
 /// The most characters of a value a cell shows. A value can be megabytes long.
 const CELL_LIMIT: usize = 300;
@@ -83,6 +86,7 @@ pub struct ResultTable {
     /// Only for documents. Each is a row with one value, and its fields are the
     /// columns.
     fields: Option<Fields>,
+    clicks: Clicks,
 }
 
 #[derive(Default)]
@@ -128,6 +132,7 @@ impl ResultTable {
             cut_values: 0,
             rows: Vec::new(),
             fields: None,
+            clicks: Clicks::default(),
         }
     }
 
@@ -444,11 +449,7 @@ impl Part {
         if with_names {
             add_line(&mut text, self.names.iter().cloned());
         }
-        for cells in self.texts() {
-            add_line(&mut text, cells.into_iter());
-        }
-        // Some programs add an empty row for the last line break.
-        text.pop();
+        text.push_str(&lines(self.texts()));
         text
     }
 }
@@ -463,6 +464,17 @@ pub fn json_list(values: impl Iterator<Item = String>) -> String {
     }
     list.push_str(if list.len() > 1 { "\n]" } else { "]" });
     list
+}
+
+/// Rows as text that a spreadsheet splits into cells again.
+pub fn lines(rows: impl Iterator<Item = Vec<String>>) -> String {
+    let mut text = String::new();
+    for cells in rows {
+        add_line(&mut text, cells.into_iter());
+    }
+    // Some programs add an empty row for the last line break.
+    text.pop();
+    text
 }
 
 fn add_line(text: &mut String, cells: impl Iterator<Item = String>) {
@@ -515,30 +527,10 @@ impl ResultTable {
     }
 }
 
-/// Selects rows as a click on them would.
-fn select_row(
-    table: &mut TableState<ResultTable>,
-    row: usize,
-    event: &ClickEvent,
-    cx: &mut Context<TableState<ResultTable>>,
-) {
-    let mut rows = table.selected_rows(cx);
-    let modifiers = event.modifiers();
-    if modifiers.shift && !rows.is_empty() {
-        let first = rows.iter().copied().fold(row, usize::min);
-        let last = rows.iter().copied().fold(row, usize::max);
-        rows = (first..=last).collect();
-    } else if modifiers.secondary(cx) {
-        match rows.iter().position(|selected| *selected == row) {
-            Some(index) => {
-                rows.remove(index);
-            }
-            None => rows.push(row),
-        }
-    } else {
-        rows = vec![row];
+impl RowRange for ResultTable {
+    fn clicks(&mut self) -> &mut Clicks {
+        &mut self.clicks
     }
-    table.set_selected_rows(rows, cx);
 }
 
 /// The user wants to read the JSON of a cell. These are its row and its column.
@@ -607,7 +599,12 @@ impl TableDelegate for ResultTable {
                         .cursor_pointer()
                         .text_color(cx.theme().link)
                         .hover(|style| style.underline())
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenJson(row, column))))
+                        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                            // With Shift it is the end of a range of rows.
+                            if !event.modifiers().shift {
+                                cx.emit(OpenJson(row, column));
+                            }
+                        }))
                         .children(self.cell_start(row, column)),
                 )
                 .into_any_element();

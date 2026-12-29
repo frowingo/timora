@@ -348,3 +348,85 @@ fn a_value_that_was_cut_cannot_be_changed_or_copied(cx: &mut TestAppContext) {
     assert!(cx.read_from_clipboard().is_none());
     assert_eq!(setup.driver.state().saves.len(), 0);
 }
+
+fn shift_click_cell(ui: &Ui, row: usize, column: usize, cx: &mut TestAppContext) {
+    let center = ui.with(cx, |window, _| {
+        let cells = window.find_all_by_role(Role::GridCell);
+        cells[row * 4 + column + 1].bounds().center()
+    });
+    ui.shift_click_at(center, cx);
+}
+
+#[gpui_kit::test]
+fn a_click_with_shift_copies_rows_instead_of_editing(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup_table(cx);
+    if let Some(rows) = &mut setup.driver.state().rows {
+        rows.rows.push(vec![
+            Some(Value::Int(3)),
+            Some(Value::Text("third".into())),
+            Some(Value::Int(7)),
+        ]);
+    }
+    choose(&ui, &saved, "Edit Data", cx);
+    wait_for_label(&ui, "rows-summary", "3 rows", cx);
+
+    // What was typed counts.
+    click_cell(&ui, 0, 1, cx);
+    replace(&ui, "changed", cx);
+    shift_click_cell(&ui, 1, 2, cx);
+    assert!(!ui.has("cell-input", cx));
+    press(&ui, "secondary-c", cx);
+    assert_copied(&ui, "1\tchanged\t5\n2\t\t6", cx);
+    wait_for_label(&ui, "rows-summary", "3 rows, 1 row not saved", cx);
+
+    // Upwards, with the menu, and over a cell that cannot be edited.
+    click_cell(&ui, 2, 1, cx);
+    shift_click_cell(&ui, 1, 0, cx);
+    right_click(&ui, "third", cx);
+    choose_item(&ui, "Copy", cx);
+    assert_copied(&ui, "2\t\t6\n3\tthird\t7", cx);
+
+    // The number of a row selects it.
+    ui.click(("row-number", 2usize), cx);
+    press(&ui, "secondary-c", cx);
+    assert_copied(&ui, "3\tthird\t7", cx);
+
+    // Editing works as before, and Shift+Tab goes to the cell before.
+    click_cell(&ui, 1, 2, cx);
+    assert!(ui.has("cell-input", cx));
+    ui.hold(gpui_kit::Modifiers::shift(), cx);
+    press(&ui, "shift-tab", cx);
+    ui.hold(gpui_kit::Modifiers::none(), cx);
+    replace(&ui, "second", cx);
+    press(&ui, "enter", cx);
+    let shown = labels(&ui, Role::GridCell, cx);
+    assert!(shown.contains(&"second".to_owned()), "{shown:?}");
+    press(&ui, "secondary-c", cx);
+    assert_copied(&ui, "second", cx);
+}
+
+#[gpui_kit::test]
+fn rows_with_a_value_that_was_cut_are_not_copied(cx: &mut TestAppContext) {
+    let (setup, ui, saved) = setup_table(cx);
+    if let Some(rows) = &mut setup.driver.state().rows {
+        rows.rows[0][1] = Some(Value::Cut {
+            start: Box::new(Value::Text("start".into())),
+            size: 1 << 30,
+        });
+    }
+    choose(&ui, &saved, "Edit Data", cx);
+    wait_for_label(&ui, "rows-summary", "2 rows", cx);
+    click_cell(&ui, 1, 0, cx);
+    shift_click_cell(&ui, 0, 0, cx);
+    press(&ui, "secondary-c", cx);
+    ui.answer("OK", cx);
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_cell_changes_it(cx: &mut TestAppContext) {
+    let (_setup, ui, _) = open_editor(cx);
+    right_click(&ui, "first", cx);
+    choose_item(&ui, "Set to NULL", cx);
+    wait_for_label(&ui, "rows-summary", "2 rows, 1 row not saved", cx);
+}

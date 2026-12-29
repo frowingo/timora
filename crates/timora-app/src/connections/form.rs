@@ -257,8 +257,8 @@ impl ConnectionForm {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if !text.is_some_and(|text| self.fill_from(&text, window, cx)) {
             let text = "There is no connection string to paste. Copy one first. It starts like \
-                        this: Server=…;Database=…, \
-                        AccountEndpoint=…, mongodb://… or postgresql://…";
+                        this: Server=…;Database=…, AccountEndpoint=…, mongodb://…, \
+                        postgresql://… or mysql://…";
             self.pasted = Some(Pasted::Refused(text.into()));
             cx.notify();
         }
@@ -269,7 +269,7 @@ impl ConnectionForm {
         self.kind = kind;
         let (user, database) = match kind {
             DatabaseKind::MongoDb => ("No sign-in", "None"),
-            DatabaseKind::CosmosDb => ("", "None"),
+            DatabaseKind::MySql | DatabaseKind::CosmosDb => ("", "None"),
             _ => ("", "Server default"),
         };
         let (host, name) = match kind {
@@ -869,13 +869,18 @@ impl Render for ConnectionForm {
             .pt_2()
             .gap_4()
             .child(
-                h_flex().gap_4().children(self.render_kinds(cx)).child(
-                    Button::new("paste-connection-string")
-                        .outline()
-                        .small()
-                        .label("Paste Connection String")
-                        .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
-                ),
+                // Below, because the names take up the whole width.
+                v_flex()
+                    .items_start()
+                    .gap_3()
+                    .children(self.render_kinds(cx))
+                    .child(
+                        Button::new("paste-connection-string")
+                            .outline()
+                            .small()
+                            .label("Paste Connection String")
+                            .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
+                    ),
             )
             .children(self.render_pasted())
             .child(self.render_fields(cx))

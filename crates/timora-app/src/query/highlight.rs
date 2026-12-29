@@ -1,6 +1,6 @@
 //! Connects the colours of a query language to the editor.
 
-use std::{iter, ops::Range, rc::Rc};
+use std::{cell::Cell, iter, ops::Range, rc::Rc};
 
 use gpui_kit::{
     Context, HighlightStyle, SharedString, Window,
@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use timora_core::{Highlighter, LineState, TokenKind};
 
-use super::{json, kind::Kind};
+use super::{folding, json, kind::Kind};
 
 /// In bytes. Longer lines are not wrapped and have no colours, because both
 /// work on the whole line, with every key. On a megabyte of JSON in one line
@@ -40,7 +40,14 @@ pub fn factory(kind: Kind, query: Option<&'static dyn Highlighter>) -> InputHigh
         Kind::Json => Some(&json::Colours as &dyn Highlighter),
         Kind::Text => None,
     };
-    Rc::new(move |_| language.map(|language| Box::new(Colours::new(language)) as _))
+    let folds = kind == Kind::Json;
+    Rc::new(move |_| {
+        language.map(|language| {
+            let mut colours = Colours::new(language);
+            colours.folds = folds;
+            Box::new(colours) as _
+        })
+    })
 }
 
 /// Knows what each line starts inside of, and colours a line only when it is
@@ -50,6 +57,10 @@ struct Colours {
     text: Rope,
     /// One for each line of `text`.
     starts: Vec<LineState>,
+    /// Whether it is JSON, the only kind with parts that fold.
+    folds: bool,
+    /// Whether the editor has all that can be folded in `text`.
+    gave_folds: Cell<bool>,
 }
 
 impl Colours {
@@ -58,11 +69,14 @@ impl Colours {
             language,
             text: Rope::new(),
             starts: vec![LineState::default()],
+            folds: false,
+            gave_folds: Cell::new(false),
         }
     }
 
     fn change(&mut self, edit: Option<InputEdit>, text: &Rope) {
         self.text = text.clone();
+        self.gave_folds.set(false);
         let lines = text.lines_len();
         // The lines whose text is new. The ones after them only moved.
         let changed = edit.and_then(|edit| self.replace_lines(&edit, lines));
@@ -154,8 +168,21 @@ impl InputHighlighter for Colours {
         styles
     }
 
-    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
-        Vec::new()
+    fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
+        self.gave_folds.set(true);
+        match self.folds {
+            true => folding::json_ranges(text),
+            false => Vec::new(),
+        }
+    }
+
+    /// The editor asks once for each place of an edit, with 10,000 cursors as often. The
+    /// first answer has everything, so the others have nothing to add.
+    fn fold_ranges_for_edit(&self, _: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+        match self.gave_folds.get() {
+            true => Vec::new(),
+            false => self.fold_ranges(text),
+        }
     }
 }
 

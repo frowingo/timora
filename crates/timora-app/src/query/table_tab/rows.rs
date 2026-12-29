@@ -2,20 +2,20 @@
 //!
 //! What was typed is kept next to the values that were read, until it is saved.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    actions,
+    App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, actions,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogFooter,
         h_flex,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        menu::{PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         table::{Column, TableDelegate, TableState},
     },
     div,
@@ -24,7 +24,10 @@ use gpui_kit::{
 };
 use timora_core::{EditColumn, EditableRows, FieldChange, RowChange, Value};
 
-use super::super::result::{NUMBERS_WIDTH, ResultTable, cell, full, is_cut, one_line, width};
+use super::super::{
+    result::{NUMBERS_WIDTH, ResultTable, cell, full, is_cut, lines, one_line, width},
+    row_range::{Clicks, RowRange, select_row, select_to},
+};
 
 actions!(cell_editor, [EditCell, NextCell, PreviousCell, LeaveCell]);
 
@@ -58,13 +61,22 @@ pub struct EditTable {
     /// While the changes are being written.
     pub locked: bool,
     editing: Option<Editing>,
-    /// The cell under the menu.
-    clicked: Option<(usize, usize)>,
+    /// What the menu is about.
+    clicked: Option<Clicked>,
+    clicks: Clicks,
 }
 
+enum Clicked {
+    Cell(usize, usize),
+    /// The selected rows.
+    Rows(Vec<usize>),
+}
+
+#[derive(Clone)]
 struct EditRow {
     /// `None` where a document does not have the field, and in a new row.
-    values: Vec<Option<Value>>,
+    /// Shared, so that copying can work in the background without a copy of them.
+    values: Arc<Vec<Option<Value>>>,
     /// What was typed, by column. `None` is NULL.
     edits: BTreeMap<usize, Option<String>>,
     is_new: bool,
@@ -102,7 +114,7 @@ impl EditTable {
             rows: rows
                 .into_iter()
                 .map(|values| EditRow {
-                    values,
+                    values: Arc::new(values),
                     edits: BTreeMap::new(),
                     is_new: false,
                 })
@@ -112,6 +124,7 @@ impl EditTable {
             locked: false,
             editing: None,
             clicked: None,
+            clicks: Clicks::default(),
         }
     }
 
@@ -164,7 +177,7 @@ impl EditTable {
     }
 
     fn key(&self, row: &EditRow) -> Vec<(String, Value)> {
-        let columns = self.columns.iter().zip(&row.values);
+        let columns = self.columns.iter().zip(row.values.iter());
         let key = columns.filter(|(column, _)| column.is_key);
         key.filter_map(|(column, value)| Some((column.name.clone(), value.clone()?)))
             .collect()
@@ -210,7 +223,7 @@ impl EditTable {
 
     fn new_row(&self) -> EditRow {
         EditRow {
-            values: vec![None; self.columns.len()],
+            values: Arc::new(vec![None; self.columns.len()]),
             edits: BTreeMap::new(),
             is_new: true,
         }
@@ -228,13 +241,7 @@ impl EditTable {
 
     /// What was read or typed, or `None` if there is nothing.
     fn text(&self, row: usize, column: usize) -> Option<Shown<'_>> {
-        let row = self.rows.get(row)?;
-        match (row.edits.get(&column), row.values.get(column)?) {
-            (Some(Some(text)), _) => Some(Shown::Typed(text)),
-            (Some(None), _) | (None, Some(Value::Null)) => Some(Shown::Null),
-            (None, Some(value)) => Some(Shown::Read(value)),
-            (None, None) => None,
-        }
+        self.rows.get(row)?.text(column)
     }
 
     /// Whether only the start of what the cell shows is loaded. It can neither be
@@ -245,11 +252,8 @@ impl EditTable {
 
     /// The whole text of a cell, as the text field has it.
     fn whole(&self, row: usize, column: usize) -> String {
-        match self.text(row, column) {
-            Some(Shown::Typed(text)) => text.to_owned(),
-            Some(Shown::Read(value)) => full(value),
-            Some(Shown::Null) | None => String::new(),
-        }
+        let row = self.rows.get(row);
+        row.map(|row| row.whole(column)).unwrap_or_default()
     }
 
     /// Takes over what is in the text field.
@@ -302,6 +306,31 @@ impl EditTable {
     }
 }
 
+impl EditRow {
+    fn text(&self, column: usize) -> Option<Shown<'_>> {
+        match (self.edits.get(&column), self.values.get(column)?) {
+            (Some(Some(text)), _) => Some(Shown::Typed(text)),
+            (Some(None), _) | (None, Some(Value::Null)) => Some(Shown::Null),
+            (None, Some(value)) => Some(Shown::Read(value)),
+            (None, None) => None,
+        }
+    }
+
+    fn whole(&self, column: usize) -> String {
+        match self.text(column) {
+            Some(Shown::Typed(text)) => text.to_owned(),
+            Some(Shown::Read(value)) => full(value),
+            Some(Shown::Null) | None => String::new(),
+        }
+    }
+}
+
+impl RowRange for EditTable {
+    fn clicks(&mut self) -> &mut Clicks {
+        &mut self.clicks
+    }
+}
+
 /// What a cell shows.
 enum Shown<'a> {
     Read(&'a Value),
@@ -335,7 +364,13 @@ pub fn edit_selected(table: &mut Table, window: &mut Window, cx: &mut Context<Ta
     }
 }
 
+/// Copies the selected rows, or else the selected cell.
 pub fn copy_selected(table: &Table, window: &mut Window, cx: &mut App) {
+    let rows = table.selected_rows(cx);
+    if !rows.is_empty() {
+        copy_rows(table.delegate(), &rows, window, cx);
+        return;
+    }
     if let Some((row, column)) = selected(table) {
         if table.delegate().is_cut(row, column) {
             window.open_alert_dialog(cx, |alert, _, _| {
@@ -348,6 +383,58 @@ pub fn copy_selected(table: &Table, window: &mut Window, cx: &mut App) {
         let text = table.delegate().whole(row, column);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
+}
+
+/// As they are on the screen, with what was typed.
+fn copy_rows(table: &EditTable, rows: &[usize], window: &mut Window, cx: &mut App) {
+    let columns = table.columns.len();
+    let is_cut = |row: &usize| (0..columns).any(|column| table.is_cut(*row, column));
+    if rows.iter().any(is_cut) {
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert
+                .title("Some of these values are too long to copy here")
+                .description("Read them with a query, and export the result.")
+        });
+        return;
+    }
+    let rows = rows.iter().filter_map(|row| table.rows.get(*row));
+    let rows: Vec<EditRow> = rows.cloned().collect();
+    // Values can be megabytes long.
+    let text = cx.background_spawn(async move {
+        let cells = |row: &EditRow| (0..columns).map(|column| row.whole(column)).collect();
+        lines(rows.iter().map(cells))
+    });
+    cx.spawn(async move |cx| {
+        let text = text.await;
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+    })
+    .detach();
+}
+
+/// Selects the rows up to this one instead of editing it.
+fn select_rows_to(table: &mut Table, row: usize, window: &mut Window, cx: &mut Context<Table>) {
+    leave(table, window, cx);
+    select_to(table, row, cx);
+}
+
+/// The table keeps a right click on a cell to itself and shows no menu for it, so
+/// every cell has the menu.
+fn menu_of(
+    row: usize,
+    cx: &Context<Table>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+    let table = cx.entity();
+    move |menu, window, cx| {
+        table.update(cx, |table, cx| {
+            table.delegate_mut().context_menu(row, menu, window, cx)
+        })
+    }
+}
+
+/// A right click on a selected row is about all of them.
+fn selected_with(table: &Table, row: usize, cx: &App) -> Option<Clicked> {
+    let rows = table.is_row_selected(row, cx);
+    rows.then(|| Clicked::Rows(table.selected_rows(cx)))
 }
 
 fn selected(table: &Table) -> Option<(usize, usize)> {
@@ -525,6 +612,8 @@ impl TableDelegate for EditTable {
         let is_new = self.rows.get(row).is_some_and(|row| row.is_new);
         let Some(column) = ResultTable::data_column(column) else {
             return h_flex()
+                .id(("row-number", row))
+                .test_support()
                 .size_full()
                 .justify_end()
                 .pr_2()
@@ -534,6 +623,21 @@ impl TableDelegate for EditTable {
                     true => SharedString::from("*"),
                     false => (row + 1).to_string().into(),
                 })
+                .on_click(cx.listener(move |table, event, window, cx| {
+                    cx.stop_propagation();
+                    leave(table, window, cx);
+                    select_row(table, row, event, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |table, _, _, cx| {
+                        if !table.is_row_selected(row, cx) {
+                            table.set_selected_rows([row], cx);
+                        }
+                        table.delegate_mut().clicked = selected_with(table, row, cx);
+                    }),
+                )
+                .context_menu(menu_of(row, cx))
                 .into_any_element();
         };
         let editing = self.editing.as_ref();
@@ -598,14 +702,19 @@ impl TableDelegate for EditTable {
                     .border_l_2()
                     .border_color(cx.theme().warning)
             })
-            .on_click(cx.listener(move |table, _, window, cx| {
+            .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if event.modifiers().shift {
+                    select_rows_to(table, row, window, cx);
+                    return;
+                }
                 edit(table, row, column, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |table, _, _, _| {
-                    table.delegate_mut().clicked = Some((row, column));
+                cx.listener(move |table, _, _, cx| {
+                    let rows = selected_with(table, row, cx);
+                    table.delegate_mut().clicked = rows.or(Some(Clicked::Cell(row, column)));
                 }),
             )
             .child(
@@ -615,6 +724,7 @@ impl TableDelegate for EditTable {
                     .when(is_quiet, |text| text.italic().text_color(muted))
                     .child(text),
             )
+            .context_menu(menu_of(row, cx))
             .into_any_element()
     }
 
@@ -640,10 +750,21 @@ impl TableDelegate for EditTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let Some((row, column)) = self.clicked else {
-            return menu;
-        };
         let table = cx.weak_entity();
+        let (row, column) = match &self.clicked {
+            None => return menu,
+            Some(Clicked::Cell(row, column)) => (*row, *column),
+            Some(Clicked::Rows(rows)) => {
+                let rows = rows.clone();
+                return menu.item(PopupMenuItem::new("Copy").on_click(move |_, window, cx| {
+                    if let Some(table) = table.upgrade() {
+                        table.update(cx, |table, cx| {
+                            copy_rows(table.delegate(), &rows, window, cx);
+                        });
+                    }
+                }));
+            }
+        };
         let item = move |label: &'static str, action: fn(&mut EditTable, usize, usize)| {
             let table = table.clone();
             PopupMenuItem::new(label).on_click(move |_, _, cx| {

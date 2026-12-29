@@ -5,8 +5,12 @@
 
 use std::time::{Duration, Instant};
 
-use timora_core::{ErrorKind, EventKind, QueryEvent, QueryRequest};
-use tokio::time::sleep;
+use timora_core::{ConnectionOptions, ErrorKind, EventKind, QueryEvent, QueryRequest};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, copy},
+    net::{TcpListener, TcpStream},
+    time::sleep,
+};
 
 use super::{Database, server};
 
@@ -127,4 +131,54 @@ async fn cancelling_at_any_moment_never_mixes_up_answers() {
         assert_eq!(database.number(&format!("SELECT {round}")).await, expected);
     }
     assert_eq!(database.number(SESSION_ID).await, session);
+}
+
+/// Passes the first connection on as it is, and what is sent on the
+/// others with a delay.
+async fn slow_for_signals(server: &ConnectionOptions) -> ConnectionOptions {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let address = (server.host.clone(), server.port);
+    tokio::spawn(async move {
+        let mut delay = Duration::ZERO;
+        while let Ok((client, _)) = listener.accept().await {
+            let address = address.clone();
+            tokio::spawn(async move {
+                let server = TcpStream::connect(address).await.unwrap();
+                let (mut answers, mut requests) = server.into_split();
+                let (mut client_in, mut client_out) = client.into_split();
+                tokio::spawn(async move { copy(&mut answers, &mut client_out).await });
+                let mut bytes = [0; 4096];
+                while let Ok(count @ 1..) = client_in.read(&mut bytes).await {
+                    sleep(delay).await;
+                    if requests.write_all(&bytes[..count]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            delay = Duration::from_millis(400);
+        }
+    });
+    ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port,
+        ..server.clone()
+    }
+}
+
+/// The signal takes a way of its own and can be slower than the statement.
+#[tokio::test]
+async fn a_late_signal_does_not_stop_the_next_statement() {
+    let Some(server) = server().await else { return };
+    let options = slow_for_signals(server).await;
+    let mut database = Database::open(&options).await.unwrap();
+    for _ in 0..3 {
+        let sql = "SELECT pg_sleep(0.1)";
+        let request = database.session.run_query(QueryRequest::new(sql));
+        sleep(Duration::from_millis(20)).await;
+        request.cancel();
+        let outcome = database.finish(&request).await;
+        assert_eq!(outcome.error().kind, ErrorKind::Cancelled);
+        database.rows("SELECT pg_sleep(0.8)").await;
+    }
 }

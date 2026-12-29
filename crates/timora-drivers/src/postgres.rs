@@ -9,6 +9,7 @@ mod link;
 mod objects;
 mod reads;
 mod scanner;
+mod signal;
 mod statements;
 mod tls;
 mod value;

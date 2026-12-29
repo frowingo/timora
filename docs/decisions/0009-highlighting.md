@@ -27,7 +27,8 @@ compared their sources and history, and did not build or run them.
 **Cost.** Lists of keywords, types and functions that we keep ourselves. A name
 that is also a keyword, such as a column called `date`, is coloured unless a dot
 comes before it or it is in brackets. Parts of a script can no longer be folded,
-because folding needs to know where a statement ends.
+because folding needs to know where a statement ends. JSON can, because its brackets
+are enough (`query/folding.rs`).
 
 **Other databases.** PostgreSQL can bring its own `Highlighter`, or go back to the
 kit's grammar with the `tree-sitter-sql` feature. MongoDB can use either as well.
@@ -36,5 +37,5 @@ opens, which has to change once connections can be of different kinds. An editor
 had a highlighter of ours cannot go back to the kit's grammars, see
 [decision 11](0011-kinds-of-text.md).
 
-**Revisit if** we need more than colours from the text, such as folding or
-completion. Then try `tree-sitter-mssql` first.
+**Revisit if** we need more than colours from the text, such as folding
+SQL or completion. Then try `tree-sitter-mssql` first.

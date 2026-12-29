@@ -93,7 +93,8 @@ skip the statements that follow, or undo a change that returns rows. So a
 `SELECT` on a large table keeps the server busy after its first 1,000 rows, until
 it ends or the user cancels it. MongoDB runs no statement with side effects, so its
 driver closes the cursor at the limit. SQLite says which statements only read, and those end at the
-limit too. Azure Cosmos DB is not asked for more pages.
+limit too. For MySQL the driver knows it only for plain queries (`mysql/reads.rs`). It stops those
+and reads the rest of all others. Azure Cosmos DB is not asked for more pages.
 
 A query also keeps at most 100 results and 1,000 messages. Both limits are
 stated in the messages.
@@ -106,7 +107,7 @@ The number of rows says nothing about memory: one value can have 2 GB. See
 - `QueryRequest::value_limit`: a longer value arrives as `Value::Cut`, with its start
   and its whole size. The SQL Server driver never holds the rest in memory. A document
   of MongoDB has at most 16 MB, so nothing in it is cut. SQLite copies only the start. The
-  library for PostgreSQL loads each value whole, so there the rest is dropped after its row
+  libraries for PostgreSQL and MySQL load each value whole, so there the rest is dropped after its row
   arrived (`Value::cut_to`).
 - `QueryRequest::size_limit`: `QueryOutput` adds up what the rows take in memory. Past it
   the result ends as at the row limit, with `SizeLimitReached`.
@@ -128,7 +129,8 @@ The number of rows says nothing about memory: one value can have 2 GB. See
 - A network that goes away says nothing. The connection to SQL Server asks after 30 quiet
   seconds (TCP keepalive), so a waiting query fails after about a minute. A query that is
   sent on a connection that is already dead can wait longer, until the system gives up;
-  cancelling ends it within five seconds. MongoDB's driver watches its servers itself.
+  cancelling ends it within five seconds. MySQL's library sets only the 30 seconds, and the
+  system decides when to give up, which can take ten minutes more. MongoDB's driver watches its servers itself.
 - `tests/shared/proxy.rs` stands between a driver and its server to cut the connection.
 
 ### Scripts for SQL Server
@@ -175,6 +177,14 @@ is chosen above it (`query/container.rs`). A result is documents, or a table wit
 SQLite itself splits the text into statements (`sqlite/script.rs`), so a trigger with several in
 it stays whole. The first error ends the script. See [decision 20](decisions/0020-sqlite.md).
 
+### Scripts for MySQL
+
+`mysql/script.rs` splits the text at each `;` and understands `DELIMITER`, which is a command of
+the `mysql` program and not of the server. A statement that creates a procedure, a function, a
+trigger or an event can contain more of them. Without another delimiter it is sent together with
+all that follows, and the server splits it. The first error ends the script. See
+[decision 22](decisions/0022-mysql.md).
+
 ## Saved connections
 
 `Connections` in `timora-app/src/connections.rs` owns the list. `main` gives it
@@ -206,8 +216,7 @@ have only SQL Server and are read as they are; an older Timora refuses the new o
 
 ### Server names and connection strings
 
-`sql_server/address.rs`, `mongo/address.rs`, `postgres/address.rs` and `cosmos/address.rs`
-read both. The text itself says which
+`address.rs` of SQL Server, MongoDB, PostgreSQL, MySQL and Azure Cosmos DB reads both. The text itself says which
 database it is for, so pasting also chooses the kind of a new connection.
 
 - For SQL Server, the Server field takes `tcp:host,port` as Microsoft's tools do. The form shows
@@ -253,6 +262,12 @@ what to do, for example that Atlas does not allow this address. See
 `postgres/connect.rs` does it, within 15 seconds. A server without encryption is refused
 before anything about the user is sent, unless it is on this machine or "Trust server
 certificate" is on. See [decision 21](decisions/0021-postgresql.md).
+
+### Connecting to MySQL
+
+`mysql/connect.rs` does it, within 15 seconds. The connection is always encrypted, and a server
+that cannot do that is refused. MySQL can stop a query only from a second connection
+(`mysql/response.rs`), which is opened when it is needed.
 
 ### Opening a SQLite file
 
@@ -435,6 +450,16 @@ is kept of it.
   language of the connection of its tab; without a connection the text decides. See
   [decision 11](decisions/0011-kinds-of-text.md).
 
+### A cursor on every line
+
+A click with Shift and Option (Alt) in the editor puts a cursor on every line from
+the cursor to there. The kit does this only for a drag, so `query/columns.rs` notices
+the press before the editor does and sets all cursors when the button goes up. It
+gives them to `set_selections` at once: `add_selection` looks at all others each time.
+From the end of a line to the end of another it is the end of every line. Otherwise it
+is the same columns of every line, or the end of one that is too short.
+A test types with 10,000 cursors and prints how long that takes.
+
 ### Documents
 
 A result of documents is a table or formatted JSON (`query/json_view.rs`), and the
@@ -450,10 +475,34 @@ choice stays for the next run. Both come from the same loaded documents in
   tab asks nothing until the text is changed (`Document::copy_of`).
 - SQL Server cuts the result of `FOR JSON` into several rows. They are put together.
 
+### Folding JSON
+
+Arrays and objects fold in the JSON of a result, in tabs of the type JSON and in files that
+are only shown. Other kinds of text do not. The editor draws the arrows and hides the
+lines; `query/folding.rs` finds the brackets without a grammar, and the highlighter of
+the editor hands them over.
+
+- Two brackets belong together by what is between them alone, so an edit changes only
+  ranges that touch its lines. The editor keeps the others and relies on this. An open
+  bracket that is not closed yet does not fold, and what is around it does not either.
+- The text stays whole: copying and saving take folded lines along.
+- A search opens what hides a match. A click with Shift and Option opens what is folded
+  between the two places, so nobody types into lines they cannot see.
+- With 4 MB in a release build, finding the ranges takes 6 ms and a typed character
+  about 20 ms. While one fold hides hundreds of thousands of lines each frame is slow
+  (56 ms for all of 4 MB, 140 ms for 10 MB), because the editor goes through all hidden
+  lines. That is in the kit.
+
 ### Copying and exporting
 
 `ResultTable::part` returns some or all loaded cells of a result, with the full
 values and not what a cell shows. Copying uses only that.
+
+A click selects one cell, and one with Shift all rows up to there, from any cell or
+number of a row. The kit has no rows that start at a cell, so `query/row_range.rs`
+remembers the row of the last plain click and tells the kit which rows to select. The
+rows of "Edit Data" (`query/table_tab/rows.rs`) do the same, and copying takes what was
+typed there but not saved. A click with Shift does not edit a cell or open JSON.
 
 An export has all rows. If they are loaded, they are written without the server.
 If the row limit was reached, `query/export_all.rs` runs the query again:

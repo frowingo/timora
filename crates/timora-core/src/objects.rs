@@ -54,6 +54,7 @@ pub enum Folder {
     Parameters,
     MaterializedViews,
     Extensions,
+    Events,
 }
 
 impl Folder {
@@ -109,6 +110,7 @@ impl Folder {
             Self::Parameters => "Parameters",
             Self::MaterializedViews => "Materialized Views",
             Self::Extensions => "Extensions",
+            Self::Events => "Events",
         }
     }
 

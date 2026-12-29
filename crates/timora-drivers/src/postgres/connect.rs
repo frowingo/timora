@@ -1,10 +1,10 @@
 //! Opens a connection and says why that failed.
 
-use std::{error::Error as _, io, net::IpAddr, time::Duration};
+use std::{error::Error as _, fmt::Display, io, net::IpAddr, time::Duration};
 
 use secrecy::ExposeSecret as _;
 use timora_core::{ConnectionOptions, DriverError, ErrorKind};
-use tokio::time::timeout;
+use tokio::{net::lookup_host, time::timeout};
 use tokio_postgres::{
     Config, Error,
     config::SslMode,
@@ -14,6 +14,7 @@ use tokio_postgres::{
 use super::{
     address,
     link::{Link, text_of},
+    signal::Server,
     tls::Tls,
 };
 
@@ -54,8 +55,22 @@ async fn connect_with(
     }
 
     let place = format!("{host}:{port}");
+    let failed =
+        |reason: &dyn Display| DriverError::new(ErrorKind::Connect, format!("{place}: {reason}"));
     let connecting = async {
-        match open(&config, &tls).await {
+        let addresses = lookup_host((host.as_str(), port)).await;
+        let servers = addresses
+            .map_err(|error| failed(&error))?
+            .map(|address| Server {
+                address,
+                host: host.clone(),
+                tls: tls.clone(),
+            });
+        let servers: Vec<_> = servers.collect();
+        let servers = servers
+            .split_first()
+            .ok_or_else(|| failed(&"The server has no address."))?;
+        let result = match open(&config, servers).await {
             // Without a name the server takes the one of the user, and often there is
             // no such database.
             Err(error)
@@ -63,13 +78,14 @@ async fn connect_with(
                     && error.code() == Some(&SqlState::INVALID_CATALOG_NAME) =>
             {
                 config.dbname(USUAL_DATABASE);
-                open(&config, &tls).await
+                open(&config, servers).await
             }
             result => result,
-        }
+        };
+        result.map_err(|error| describe(&error, &place))
     };
     match timeout(TIME_LIMIT, connecting).await {
-        Ok(result) => result.map_err(|error| describe(&error, &place)),
+        Ok(result) => result,
         Err(_) => Err(DriverError::new(
             ErrorKind::Connect,
             format!(
@@ -80,9 +96,24 @@ async fn connect_with(
     }
 }
 
-async fn open(config: &Config, tls: &Tls) -> Result<Link, Error> {
-    let (client, connection) = config.connect(tls.clone()).await?;
-    Link::start(client, connection, tls.clone()).await
+/// Tries the servers one after another. The library would do the same, but not say which
+/// one it was.
+async fn open(config: &Config, (first, others): (&Server, &[Server])) -> Result<Link, Error> {
+    let mut result = open_one(config, first).await;
+    for server in others {
+        if result.is_ok() {
+            break;
+        }
+        result = open_one(config, server).await;
+    }
+    result
+}
+
+async fn open_one(config: &Config, server: &Server) -> Result<Link, Error> {
+    let mut config = config.clone();
+    config.hostaddr(server.address.ip());
+    let (client, connection) = config.connect(server.tls.clone()).await?;
+    Link::start(client, connection, server.clone()).await
 }
 
 /// Nobody can listen between Timora and a server on the same machine.
