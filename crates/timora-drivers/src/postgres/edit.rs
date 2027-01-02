@@ -211,16 +211,8 @@ pub(super) fn change(
             ))
         }
         RowChange::Update { key, fields } => {
-            // Without one the statement would change every row.
-            let has_all = columns
-                .iter()
-                .filter(|column| column.is_key)
-                .all(|column| key.iter().any(|(name, _)| *name == column.name));
-            if key.is_empty() || fields.is_empty() || !has_all {
-                return Err(DriverError::new(
-                    ErrorKind::Server,
-                    "The key of this table has changed. Load the rows again.",
-                ));
+            if fields.is_empty() || !has_key(columns, key) {
+                return Err(key_changed());
             }
             let (mut set, mut conditions) = (Vec::new(), Vec::new());
             for (name, value) in key {
@@ -237,22 +229,59 @@ pub(super) fn change(
                 set.push(format!("{name} = {}", written(column, field)?));
                 match &field.before {
                     Some(Value::Null) => conditions.push(format!("{name} IS NULL")),
-                    Some(before) => {
-                        // A cast to text can differ from what the server sent: it adds
-                        // the `/32` of an address.
-                        let name = match is_exact(column.type_id) {
-                            true => name,
-                            false => format!("format('%s', {name})"),
-                        };
-                        conditions.push(format!("{name} = {}", literal(&text(before)?)));
-                    }
+                    Some(before) => conditions.push(is_still(column, before)?),
                     None => {}
                 }
             }
             let (set, conditions) = (set.join(", "), conditions.join(" AND "));
             Ok((format!("UPDATE {name} SET {set} WHERE {conditions}"), true))
         }
+        RowChange::Delete { key, before } => {
+            if !has_key(columns, key) {
+                return Err(key_changed());
+            }
+            let mut conditions = Vec::new();
+            for (name, value) in key {
+                let compared = find(columns, name)?.compared();
+                conditions.push(format!("{compared} = {}", literal(&text(value)?)));
+            }
+            for (name, value) in before {
+                let column = find(columns, name)?;
+                match value {
+                    Value::Null => conditions.push(format!("{} IS NULL", identifier(name))),
+                    Value::Cut { .. } => {}
+                    _ => conditions.push(is_still(column, value)?),
+                }
+            }
+            let conditions = conditions.join(" AND ");
+            Ok((format!("DELETE FROM {name} WHERE {conditions}"), true))
+        }
     }
+}
+
+/// Whether the column has the value that was read.
+fn is_still(column: &Column, value: &Value) -> Result<String, DriverError> {
+    let name = identifier(&column.name);
+    // A cast to text can differ from what the server sent: it adds the `/32` of an address.
+    let name = match is_exact(column.type_id) {
+        true => name,
+        false => format!("format('%s', {name})"),
+    };
+    Ok(format!("{name} = {}", literal(&text(value)?)))
+}
+
+/// Whether all columns of the key are there. Without one a statement would be about more
+/// than one row.
+fn has_key(columns: &[Column], key: &[(String, Value)]) -> bool {
+    let mut needed = columns.iter().filter(|column| column.is_key);
+    !key.is_empty() && needed.all(|column| key.iter().any(|(name, _)| *name == column.name))
+}
+
+fn key_changed() -> DriverError {
+    DriverError::new(
+        ErrorKind::Server,
+        "The key of this table has changed. Load the rows again.",
+    )
 }
 
 fn writable<'a>(columns: &'a [Column], field: &FieldChange) -> Result<&'a Column, DriverError> {

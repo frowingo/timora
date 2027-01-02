@@ -317,16 +317,8 @@ pub(super) fn change(
             Ok(format!("INSERT INTO {name} ({names}) VALUES ({values})"))
         }
         RowChange::Update { key, fields } => {
-            // Without one the statement would change every row.
-            let has_all = columns
-                .iter()
-                .filter(|column| column.is_key)
-                .all(|column| key.iter().any(|(name, _)| *name == column.name));
-            if key.is_empty() || fields.is_empty() || !has_all {
-                return Err(DriverError::new(
-                    ErrorKind::Server,
-                    "The key of this table has changed. Load the rows again.",
-                ));
+            if fields.is_empty() || !has_key(columns, key) {
+                return Err(key_changed());
             }
             let (mut set, mut conditions) = (Vec::new(), Vec::new());
             for (name, value) in key {
@@ -354,6 +346,30 @@ pub(super) fn change(
                  see it.', 16, 1)"
             ))
         }
+        RowChange::Delete { key, before } => {
+            if !has_key(columns, key) {
+                return Err(key_changed());
+            }
+            let mut conditions = Vec::new();
+            for (name, value) in key {
+                conditions.push(is_still(find(columns, name)?, value)?);
+            }
+            for (name, value) in before {
+                let column = find(columns, name)?;
+                match value {
+                    Value::Null => conditions.push(format!("{} IS NULL", identifier(name))),
+                    Value::Cut { .. } => {}
+                    _ if column.is_exact() => conditions.push(is_still(column, value)?),
+                    _ => {}
+                }
+            }
+            Ok(format!(
+                "DELETE FROM {name} WHERE {}; IF @@ROWCOUNT <> 1 \
+                 RAISERROR(N'Somebody else changed or deleted this row. Load the rows again to \
+                 see it.', 16, 1)",
+                conditions.join(" AND ")
+            ))
+        }
     }
 }
 
@@ -361,6 +377,20 @@ fn is_still(column: &Column, value: &Value) -> Result<String, DriverError> {
     let text = text(value)?;
     let compared = column.compared();
     Ok(format!("{compared} = {}", column.comparand(&text)))
+}
+
+/// Whether all columns of the key are there. Without one a statement would be about more
+/// than one row.
+fn has_key(columns: &[Column], key: &[(String, Value)]) -> bool {
+    let mut needed = columns.iter().filter(|column| column.is_key);
+    !key.is_empty() && needed.all(|column| key.iter().any(|(name, _)| *name == column.name))
+}
+
+fn key_changed() -> DriverError {
+    DriverError::new(
+        ErrorKind::Server,
+        "The key of this table has changed. Load the rows again.",
+    )
 }
 
 fn writable<'a>(columns: &'a [Column], field: &FieldChange) -> Result<&'a Column, DriverError> {

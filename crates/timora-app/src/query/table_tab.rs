@@ -3,15 +3,18 @@
 mod design;
 mod rows;
 
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
+        dialog::DialogFooter,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -121,6 +124,11 @@ enum Job {
     /// With changes that were not saved and are put back.
     Load(Vec<RowChange>),
     Save(Vec<RowChange>),
+    Delete {
+        rows: Vec<RowChange>,
+        /// Changes to other rows that were not saved and are put back.
+        unsaved: Vec<RowChange>,
+    },
 }
 
 impl TableTab {
@@ -358,11 +366,13 @@ impl TableTab {
         } = &self.shown;
         let (database, table) = (database.clone(), table.clone());
         work.request = Some(match (&work.task, self.shown.aspect) {
-            (Job::Save(changes), _) => session.save_rows(RowChanges {
-                database,
-                table,
-                changes: changes.clone(),
-            }),
+            (Job::Save(changes) | Job::Delete { rows: changes, .. }, _) => {
+                session.save_rows(RowChanges {
+                    database,
+                    table,
+                    changes: changes.clone(),
+                })
+            }
             (Job::Load(_), Aspect::Design) => session.describe_table(database, table),
             (Job::Load(_), Aspect::Rows) => session.read_rows(RowsRequest {
                 database,
@@ -422,7 +432,13 @@ impl TableTab {
             (Job::Save(changes), Ok(Answer::Saved(Saved { count, error }))) => {
                 self.saved(changes, count, error, window, cx);
             }
+            (Job::Delete { unsaved, .. }, Ok(Answer::Saved(Saved { count, error }))) => {
+                self.deleted(unsaved, count, error, window, cx);
+            }
             (_, Ok(_)) => self.fail(Problem::unexpected_answer(), cx),
+            (Job::Delete { .. }, Err(error)) => {
+                self.fail(titled(NOT_DELETED, &error), cx);
+            }
             (_, Err(error)) => self.fail(Problem::from(&error), cx),
         }
         cx.notify();
@@ -454,7 +470,12 @@ impl TableTab {
                 "Saved. What was added may not be among these, because they are only a part.";
             self.note = Some(note.into());
         }
-        let mut rows = EditTable::new(rows);
+        let tab = cx.weak_entity();
+        let delete = move |rows: Vec<usize>, window: &mut Window, cx: &mut App| {
+            // Fails only when the tab was closed.
+            let _ = tab.update(cx, |tab, cx| tab.ask_to_delete(rows, window, cx));
+        };
+        let mut rows = EditTable::new(rows, Rc::new(delete));
         let gone = rows.put_back(unsaved);
         if gone > 0 {
             let changes = match gone {
@@ -508,13 +529,97 @@ impl TableTab {
         self.tell(false);
         // Those before it are saved, and must not be written again.
         let rest = changes.split_off(count.min(changes.len()));
-        let mut problem = not_saved(&error);
+        let mut problem = titled(NOT_SAVED, &error);
         if count > 0 {
             let saved = Items::Documents.count(count);
             problem.message = format!("{} {saved} before it saved.", problem.message).into();
             self.start(Job::Load(rest), window, cx);
         }
         self.problem = Some(problem);
+    }
+
+    /// New rows just go. For the others the user has to agree.
+    fn ask_to_delete(&mut self, rows: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Rows(table) = &self.content else {
+            return;
+        };
+        let edited = table.read(cx).delegate();
+        if self.work.is_some() || !edited.can_delete(&rows) {
+            return;
+        }
+        let deletions = edited.deletions(&rows);
+        if deletions.is_empty() {
+            table.update(cx, |table, cx| {
+                table.delegate_mut().remove_new(&rows);
+                table.clear_selection(cx);
+                table.refresh(cx);
+            });
+            return;
+        }
+        let count = self.items().count(deletions.len());
+        let title = format!("Delete {count} from “{}”?", self.shown.name);
+        let job = Job::Delete {
+            rows: deletions,
+            unsaved: edited.changes_without(&rows),
+        };
+        let tab = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (tab, job) = (tab.clone(), job.clone());
+            alert
+                .title(title.clone())
+                .description("This cannot be undone.")
+                .footer(
+                    // The first in the tab order has the focus, and Enter must not delete.
+                    DialogFooter::new()
+                        .child(
+                            Button::new("delete-rows")
+                                .danger()
+                                .label("Delete")
+                                .tab_index(1)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    // Fails only when the tab was closed.
+                                    let _ = tab.update(cx, |tab, cx| {
+                                        if tab.work.is_none() {
+                                            tab.start(job.clone(), window, cx);
+                                        }
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("keep-rows")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
+        });
+    }
+
+    fn deleted(
+        &mut self,
+        unsaved: Vec<RowChange>,
+        count: usize,
+        error: Option<DriverError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Someone who waits for these has to save them first.
+        self.tell(unsaved.is_empty());
+        let problem = error.map(|error| {
+            let mut problem = titled(NOT_DELETED, &error);
+            if count > 0 {
+                let deleted = self.items().count(count);
+                problem.message =
+                    format!("{} {deleted} deleted before it.", problem.message).into();
+            }
+            problem
+        });
+        // Otherwise all rows are still there.
+        if count > 0 || problem.is_none() {
+            self.start(Job::Load(unsaved), window, cx);
+        }
+        self.problem = problem;
     }
 
     /// Tells everyone who waits for the changes how saving ended.
@@ -571,6 +676,13 @@ impl TableTab {
         }
         self.problem = None;
         cx.notify();
+    }
+
+    fn items(&self) -> Items {
+        match self.has_documents() {
+            true => Items::Documents,
+            false => Items::Rows,
+        }
     }
 
     fn has_documents(&self) -> bool {
@@ -707,6 +819,8 @@ impl TableTab {
             rows.can_insert(),
         );
         let (busy, saving) = (self.work.is_some(), self.is_saving());
+        let selected = table.read(cx).selected_rows(cx);
+        let can_delete = !selected.is_empty() && rows.can_delete(&selected);
         let add = table.clone();
         h_flex()
             .flex_shrink_0()
@@ -731,6 +845,17 @@ impl TableTab {
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save(window, cx).detach();
+                        })),
+                )
+            })
+            .when(can_delete, |bar| {
+                bar.child(
+                    Button::new("delete-selected")
+                        .small()
+                        .ghost()
+                        .label("Delete…")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_to_delete(selected.clone(), window, cx);
                         })),
                 )
             })
@@ -813,10 +938,7 @@ impl TableTab {
         let Content::Rows(table) = &self.content else {
             return None;
         };
-        let items = match self.has_documents() {
-            true => Items::Documents,
-            false => Items::Rows,
-        };
+        let items = self.items();
         let rows = table.read(cx).delegate();
         let mut summary = items.count(rows.len());
         if rows.len() >= self.limit {
@@ -897,10 +1019,11 @@ impl TableTab {
 }
 
 const NOT_SAVED: &str = "Not saved";
+const NOT_DELETED: &str = "Not deleted";
 
-fn not_saved(error: &DriverError) -> Problem {
+fn titled(title: &'static str, error: &DriverError) -> Problem {
     Problem {
-        title: NOT_SAVED,
+        title,
         ..Problem::from(error)
     }
 }

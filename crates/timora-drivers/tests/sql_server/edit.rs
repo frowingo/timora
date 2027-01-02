@@ -56,6 +56,19 @@ fn update(id: i64, column: &str, before: Value, after: Option<&str>) -> RowChang
     }
 }
 
+/// Deletes a row as it was read.
+fn delete(rows: &EditableRows, row: usize) -> RowChange {
+    let values = rows.columns.iter().zip(&rows.rows[row]);
+    let values = values
+        .filter_map(|(column, value)| Some((column.is_key, (column.name.clone(), value.clone()?))));
+    let (key, before): (Vec<_>, Vec<_>) = values.partition(|(is_key, _)| *is_key);
+    let named = |values: Vec<(bool, (String, Value))>| values.into_iter().map(|(_, v)| v).collect();
+    RowChange::Delete {
+        key: named(key),
+        before: named(before),
+    }
+}
+
 fn message(saved: &Saved) -> &str {
     assert_eq!(saved.count, 0);
     &saved.error.as_ref().expect("saved").message
@@ -155,6 +168,20 @@ async fn every_type_can_be_changed_to_what_was_typed() {
         let found = read(&mut database, "every_type", Some(filter)).await;
         assert_eq!(found.rows.len(), 1, "{name}");
     }
+
+    // It is deleted only as it was read, and each value is compared.
+    let rows = read(&mut database, "every_type", None).await;
+    let delete = delete(&rows, 0);
+    database
+        .run("UPDATE tempdb.dbo.every_type SET c0 = 1")
+        .await;
+    let saved = save(&mut database, "every_type", vec![delete]).await;
+    assert!(message(&saved).contains("Somebody else"), "{saved:?}");
+    let rows = read(&mut database, "every_type", None).await;
+    let saved = save(&mut database, "every_type", vec![self::delete(&rows, 0)]).await;
+    assert_eq!((saved.count, saved.error), (1, None));
+    let rows = read(&mut database, "every_type", None).await;
+    assert!(rows.rows.is_empty());
 }
 
 #[tokio::test]
@@ -297,4 +324,38 @@ async fn rows_without_a_key_can_only_be_added() {
     assert_eq!(rows.read_only, None);
     let keys: Vec<_> = rows.columns.iter().map(|column| column.is_key).collect();
     assert_eq!(keys, [false, true]);
+}
+
+#[tokio::test]
+async fn rows_are_deleted_together_or_not_at_all() {
+    let Some(server) = server().await else { return };
+    let mut database = Database::open(server).await.unwrap();
+    let create = "USE tempdb; CREATE TABLE dbo.parent (id int PRIMARY KEY); \
+                  CREATE TABLE dbo.child (parent int REFERENCES dbo.parent (id)); \
+                  INSERT dbo.parent VALUES (1), (2), (3); INSERT dbo.child VALUES (2); USE master";
+    assert_eq!(database.run(create).await.result, Ok(Answer::QueryDone));
+    let rows = read(&mut database, "parent", None).await;
+    // Another table needs the second one.
+    let both = vec![delete(&rows, 0), delete(&rows, 1)];
+    let saved = save(&mut database, "parent", both).await;
+    assert!(saved.count == 0 && saved.error.is_some(), "{saved:?}");
+    let rows = read(&mut database, "parent", None).await;
+    assert_eq!(rows.rows.len(), 3);
+
+    let others = vec![delete(&rows, 0), delete(&rows, 2)];
+    let saved = save(&mut database, "parent", others).await;
+    assert_eq!((saved.count, saved.error), (2, None));
+    let left = read(&mut database, "parent", None).await.rows;
+    assert_eq!(left, [[Some(Value::Int(2))]]);
+    // It is gone by now.
+    let saved = save(&mut database, "parent", vec![delete(&rows, 0)]).await;
+    let message = saved.error.unwrap().message;
+    assert!(message.contains("Somebody else"), "{message}");
+    let without_key = RowChange::Delete {
+        key: Vec::new(),
+        before: Vec::new(),
+    };
+    let saved = save(&mut database, "parent", vec![without_key]).await;
+    let message = saved.error.unwrap().message;
+    assert!(message.contains("key of this table"), "{message}");
 }

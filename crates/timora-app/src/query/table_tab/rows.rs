@@ -2,7 +2,7 @@
 //!
 //! What was typed is kept next to the values that were read, until it is saved.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
@@ -64,7 +64,11 @@ pub struct EditTable {
     /// What the menu is about.
     clicked: Option<Clicked>,
     clicks: Clicks,
+    delete: Delete,
 }
+
+/// Called with the rows that the user wants to delete.
+pub type Delete = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
 
 enum Clicked {
     Cell(usize, usize),
@@ -95,7 +99,7 @@ struct Editing {
 type Table = TableState<EditTable>;
 
 impl EditTable {
-    pub fn new(rows: EditableRows) -> Self {
+    pub fn new(rows: EditableRows, delete: Delete) -> Self {
         let EditableRows {
             columns,
             rows,
@@ -125,6 +129,7 @@ impl EditTable {
             editing: None,
             clicked: None,
             clicks: Clicks::default(),
+            delete,
         }
     }
 
@@ -153,8 +158,15 @@ impl EditTable {
 
     /// What has to be written, in the order of the rows.
     pub fn changes(&self) -> Vec<RowChange> {
-        let changed = self.rows.iter().filter(|row| !row.edits.is_empty());
-        let changes = changed.map(|row| {
+        self.changes_without(&[])
+    }
+
+    /// The changes of all other rows.
+    pub fn changes_without(&self, rows: &[usize]) -> Vec<RowChange> {
+        let others = self.rows.iter().enumerate();
+        let others = others.filter(|(index, _)| !rows.contains(index));
+        let changed = others.filter(|(_, row)| !row.edits.is_empty());
+        let changes = changed.map(|(_, row)| {
             let fields = row.edits.iter().filter_map(|(index, after)| {
                 let column = self.columns.get(*index)?;
                 Some(FieldChange {
@@ -174,6 +186,40 @@ impl EditTable {
             }
         });
         changes.collect()
+    }
+
+    /// Whether rows can be deleted. New ones always can, as nobody has seen them.
+    pub fn can_delete(&self, rows: &[usize]) -> bool {
+        let mut rows = rows.iter().filter_map(|row| self.rows.get(*row));
+        !self.locked && rows.all(|row| row.is_new || !self.read_only)
+    }
+
+    /// What deletes these rows from the table, with the values that were read. New rows
+    /// are not in it.
+    pub fn deletions(&self, rows: &[usize]) -> Vec<RowChange> {
+        let rows = rows.iter().filter_map(|row| self.rows.get(*row));
+        let deletions = rows.filter(|row| !row.is_new).map(|row| {
+            let columns = self.columns.iter().zip(row.values.iter());
+            let others = columns.filter(|(column, _)| !column.is_key);
+            RowChange::Delete {
+                key: self.key(row),
+                before: others
+                    .filter_map(|(column, value)| Some((column.name.clone(), value.clone()?)))
+                    .collect(),
+            }
+        });
+        deletions.collect()
+    }
+
+    /// Takes away rows that were never saved.
+    pub fn remove_new(&mut self, rows: &[usize]) {
+        self.editing = None;
+        let mut index = 0;
+        self.rows.retain(|row| {
+            let stays = !row.is_new || !rows.contains(&index);
+            index += 1;
+            stays
+        });
     }
 
     fn key(&self, row: &EditRow) -> Vec<(String, Value)> {
@@ -197,6 +243,8 @@ impl EditTable {
                     let index = self.rows.iter().position(|row| self.key(row) == key);
                     (index.and_then(|index| self.rows.get_mut(index)), fields)
                 }
+                // Asked for again by the user, if still wanted.
+                RowChange::Delete { .. } => continue,
             };
             let Some(row) = row else {
                 gone += 1;
@@ -303,6 +351,27 @@ impl EditTable {
             false => (0..start).rev().find(can_edit),
         };
         found.map(cell)
+    }
+}
+
+impl EditTable {
+    fn delete_item(&self, rows: Vec<usize>, menu: PopupMenu) -> PopupMenu {
+        if !self.can_delete(&rows) {
+            return menu;
+        }
+        let mut chosen = rows.iter().filter_map(|row| self.rows.get(*row));
+        let all_new = chosen.all(|row| row.is_new);
+        let label = match (all_new, rows.len()) {
+            (true, 1) => "Remove New Row",
+            (true, _) => "Remove New Rows",
+            (false, 1) => "Delete Row…",
+            (false, _) => "Delete Rows…",
+        };
+        let delete = self.delete.clone();
+        menu.separator()
+            .item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                delete(rows.clone(), window, cx);
+            }))
     }
 }
 
@@ -755,14 +824,15 @@ impl TableDelegate for EditTable {
             None => return menu,
             Some(Clicked::Cell(row, column)) => (*row, *column),
             Some(Clicked::Rows(rows)) => {
-                let rows = rows.clone();
-                return menu.item(PopupMenuItem::new("Copy").on_click(move |_, window, cx| {
+                let copied = rows.clone();
+                let menu = menu.item(PopupMenuItem::new("Copy").on_click(move |_, window, cx| {
                     if let Some(table) = table.upgrade() {
                         table.update(cx, |table, cx| {
-                            copy_rows(table.delegate(), &rows, window, cx);
+                            copy_rows(table.delegate(), &copied, window, cx);
                         });
                     }
                 }));
+                return self.delete_item(rows.clone(), menu);
             }
         };
         let item = move |label: &'static str, action: fn(&mut EditTable, usize, usize)| {
@@ -776,18 +846,20 @@ impl TableDelegate for EditTable {
             })
         };
         if self.is_cut(row, column) {
-            return menu.item(PopupMenuItem::new("Too long to copy or edit here").disabled(true));
+            let menu =
+                menu.item(PopupMenuItem::new("Too long to copy or edit here").disabled(true));
+            return self.delete_item(vec![row], menu);
         }
         let text = self.whole(row, column);
         let menu = menu.item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         }));
-        let is_new = self.rows.get(row).is_some_and(|row| row.is_new);
         let Some((edited, known)) = self.editable(row, column) else {
-            return menu;
+            return self.delete_item(vec![row], menu);
         };
         let is_edited = edited.edits.contains_key(&column);
-        menu.separator()
+        let menu = menu
+            .separator()
             .when(known.nullable, |menu| {
                 menu.item(item("Set to NULL", |rows, row, column| {
                     let was_null = matches!(rows.text(row, column), Some(Shown::Null));
@@ -807,13 +879,8 @@ impl TableDelegate for EditTable {
                 menu.item(item("Undo This Change", |rows, row, column| {
                     rows.set(row, column, None);
                 }))
-            })
-            .when(is_new, |menu| {
-                menu.item(item("Remove New Row", |rows, row, _| {
-                    rows.editing = None;
-                    rows.rows.remove(row);
-                }))
-            })
+            });
+        self.delete_item(vec![row], menu)
     }
 
     fn render_empty(

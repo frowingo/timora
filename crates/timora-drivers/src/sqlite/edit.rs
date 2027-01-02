@@ -340,16 +340,8 @@ fn statement(
             ))
         }
         RowChange::Update { key, fields } => {
-            // Without one the statement would change every row.
-            let has_all = columns
-                .iter()
-                .filter(|column| column.is_key)
-                .all(|column| key.iter().any(|(name, _)| *name == column.name));
-            if key.is_empty() || fields.is_empty() || !has_all {
-                return Err(DriverError::new(
-                    ErrorKind::Server,
-                    "The key of this table has changed. Load the rows again.",
-                ));
+            if fields.is_empty() || !has_key(columns, key) {
+                return Err(key_changed());
             }
             let (mut set, mut conditions) = (Vec::new(), Vec::new());
             for field in fields {
@@ -375,7 +367,36 @@ fn statement(
                 values,
             ))
         }
+        RowChange::Delete { key, before } => {
+            if !has_key(columns, key) {
+                return Err(key_changed());
+            }
+            let before = before.iter();
+            let before = before.filter(|(_, value)| !matches!(value, Value::Cut { .. }));
+            let mut conditions = Vec::new();
+            for (name, value) in key.iter().chain(before) {
+                let name = identifier(&find(columns, name)?.name);
+                conditions.push(format!("{name} COLLATE BINARY IS ?"));
+                values.push(stored(value)?);
+            }
+            let conditions = conditions.join(" AND ");
+            Ok((format!("DELETE FROM {table} WHERE {conditions}"), values))
+        }
     }
+}
+
+/// Whether all columns of the key are there. Without one a statement would be about more
+/// than one row.
+fn has_key(columns: &[Column], key: &[(String, Value)]) -> bool {
+    let mut needed = columns.iter().filter(|column| column.is_key);
+    !key.is_empty() && needed.all(|column| key.iter().any(|(name, _)| *name == column.name))
+}
+
+fn key_changed() -> DriverError {
+    DriverError::new(
+        ErrorKind::Server,
+        "The key of this table has changed. Load the rows again.",
+    )
 }
 
 fn writable<'a>(columns: &'a [Column], field: &FieldChange) -> Result<&'a Column, DriverError> {

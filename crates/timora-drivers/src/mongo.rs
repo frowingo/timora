@@ -392,6 +392,7 @@ impl MongoDbConnection {
             match change {
                 RowChange::Insert { fields } => insert(&collection, fields).await,
                 RowChange::Update { key, fields } => update(&collection, key, fields).await,
+                RowChange::Delete { key, before } => delete(&collection, key, before).await,
             }
         };
         let written = timeout(WRITE_TIMEOUT, writing).await.unwrap_or_else(|_| {
@@ -536,17 +537,18 @@ async fn insert(
 
 /// Changes the fields only if they still are as they were read, and keeps the type of
 /// each value.
-async fn update(
+fn changed() -> DriverError {
+    DriverError::new(
+        ErrorKind::Server,
+        "Somebody else changed or deleted this document. Load the documents again to see it.",
+    )
+}
+
+/// The document with this key as it is now, and the filter that finds it.
+async fn current(
     collection: &Collection<BsonDocument>,
     key: &[(String, Value)],
-    fields: &[FieldChange],
-) -> Result<(), DriverError> {
-    let changed = || {
-        DriverError::new(
-            ErrorKind::Server,
-            "Somebody else changed or deleted this document. Load the documents again to see it.",
-        )
-    };
+) -> Result<(BsonDocument, BsonDocument), DriverError> {
     let [(name, id)] = key else {
         return Err(DriverError::unsupported(
             "changing a document without an _id",
@@ -555,6 +557,38 @@ async fn update(
     let id = doc! { name: edit::read_back(id)? };
     let found = collection.find_one(id.clone()).await;
     let document = found.map_err(error_for_user)?.ok_or_else(changed)?;
+    Ok((id, document))
+}
+
+async fn delete(
+    collection: &Collection<BsonDocument>,
+    key: &[(String, Value)],
+    before: &[(String, Value)],
+) -> Result<(), DriverError> {
+    let (mut filter, document) = current(collection, key).await?;
+    for (name, value) in before {
+        let now = document.get(name);
+        if !edit::is_same(Some(value), now) {
+            return Err(changed());
+        }
+        // In a filter other names have a meaning.
+        if let Some(now) = now.filter(|_| edit::can_be_set(name)) {
+            filter.insert(name, doc! { "$eq": now.clone() });
+        }
+    }
+    let deleted = collection.delete_one(filter).await;
+    match deleted.map_err(error_for_user)?.deleted_count {
+        0 => Err(changed()),
+        _ => Ok(()),
+    }
+}
+
+async fn update(
+    collection: &Collection<BsonDocument>,
+    key: &[(String, Value)],
+    fields: &[FieldChange],
+) -> Result<(), DriverError> {
+    let (id, document) = current(collection, key).await?;
     let (mut filter, mut set) = (id, BsonDocument::new());
     for field in fields {
         let name = &field.column;
