@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConnectionOptions, ConnectionString, DatabaseKind, DbObject, DriverError, EditableRows, Folder,
     FolderParent, Highlighter, MongoDbSettings, QueryOutput, RowChanges, RowCount, RowsRequest,
-    Saved, TableDesign,
+    Saved, TableDesign, Unconditional, WantedNames,
 };
 
 /// The row limit of a query unless the user chooses another.
@@ -33,6 +33,29 @@ pub trait Driver: Send + Sync {
     /// in doubt the answer is no, and the interface asks the user.
     fn only_reads(&self, _query: &str) -> bool {
         false
+    }
+
+    /// The statements of a query that change or delete rows without a condition, so that
+    /// the interface can ask first. None for a database whose queries only read.
+    fn unconditional(&self, _query: &str) -> Vec<Unconditional> {
+        Vec::new()
+    }
+
+    /// The same query, laid out to be read. What the driver does not know how to lay out
+    /// stays as it is. `None`, for any text, if this database has no layout.
+    fn format(&self, _query: &str) -> Option<String> {
+        None
+    }
+
+    /// Which names fit at this byte of a query. `None` if the interface should offer
+    /// nothing there.
+    fn names_at(&self, _query: &str, _cursor: usize) -> Option<WantedNames> {
+        None
+    }
+
+    /// The name of a table or column as a query writes it, with quotes if it needs some.
+    fn quoted(&self, name: &str) -> String {
+        name.to_owned()
     }
 
     /// Colours for its query language, or `None` to show plain text.

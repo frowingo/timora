@@ -21,15 +21,21 @@ use timora_core::{
     Capabilities, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
     DatabaseKind, DbObject, Driver, DriverError, EDIT_VALUE_LIMIT, EditableRows, ErrorKind, Folder,
     FolderParent, Highlighter, Interrupted, QueryLanguage, QueryOutput, Reach, Row, RowChanges,
-    RowsRequest, Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
+    RowsRequest, Saved, ServerMessage, Table, TableDesign, TableRowCount, Unconditional, Value,
+    WantedNames,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{compat::Compat, sync::CancellationToken};
 use tracing::instrument::WithSubscriber;
 
+use crate::sql::{self, Dialect};
+
 use batches::Batch;
 use connect::Connected;
 use messages::Messages;
+
+/// T-SQL needs no semicolons.
+const DIALECT: Dialect = Dialect { loose: true };
 
 /// How long the server may take to confirm that it stopped a query. Undoing a
 /// large change can take much longer. It then goes on without us.
@@ -57,6 +63,22 @@ impl Driver for SqlServer {
 
     fn only_reads(&self, query: &str) -> bool {
         reads::only_reads(query)
+    }
+
+    fn unconditional(&self, query: &str) -> Vec<Unconditional> {
+        sql::unconditional::find(query, &scanner::tokens(query), DIALECT)
+    }
+
+    fn format(&self, query: &str) -> Option<String> {
+        Some(sql::format::format(query, DIALECT, scanner::tokens))
+    }
+
+    fn names_at(&self, query: &str, cursor: usize) -> Option<WantedNames> {
+        sql::complete::wanted(query, cursor, DIALECT, scanner::tokens)
+    }
+
+    fn quoted(&self, name: &str) -> String {
+        highlight::quoted(name)
     }
 
     fn highlighter(&self) -> Option<&'static dyn Highlighter> {

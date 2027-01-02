@@ -17,9 +17,11 @@ use timora_core::{
     Capabilities, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
     DatabaseKind, DbObject, Driver, DriverError, EditableRows, ErrorKind, Folder, FolderParent,
     Highlighter, QueryLanguage, QueryOutput, Row, RowChanges, RowsRequest, Saved, ServerMessage,
-    Table, TableDesign, TableRowCount,
+    Table, TableDesign, TableRowCount, Unconditional, WantedNames,
 };
 use tokio_util::sync::CancellationToken;
+
+use crate::sql::{self, Dialect};
 
 use connect::{Connected, Place};
 use response::{End, Failure, LimitedRows, Summary, Target};
@@ -50,6 +52,26 @@ impl Driver for MySql {
 
     fn only_reads(&self, query: &str) -> bool {
         reads::only_reads(query)
+    }
+
+    fn unconditional(&self, query: &str) -> Vec<Unconditional> {
+        sql::unconditional::find(query, &scanner::tokens(query), Dialect::default())
+    }
+
+    fn format(&self, query: &str) -> Option<String> {
+        Some(sql::format::format(
+            query,
+            Dialect::default(),
+            scanner::tokens,
+        ))
+    }
+
+    fn names_at(&self, query: &str, cursor: usize) -> Option<WantedNames> {
+        sql::complete::wanted(query, cursor, Dialect::default(), scanner::tokens)
+    }
+
+    fn quoted(&self, name: &str) -> String {
+        highlight::quoted(name)
     }
 
     fn highlighter(&self) -> Option<&'static dyn Highlighter> {

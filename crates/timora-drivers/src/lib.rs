@@ -8,6 +8,7 @@ mod cosmos;
 mod mongo;
 mod mysql;
 mod postgres;
+mod sql;
 mod sql_server;
 mod sqlite;
 
