@@ -80,6 +80,10 @@ and MongoDB:
   checks what else the form asks for.
 - `Driver::browse` writes the query that shows a collection, for double clicks in
   the explorer. Drivers without it offer nothing to open.
+- A driver also reads the text of a query without the server: `unconditional` finds a
+  `DELETE` or `UPDATE` without `WHERE`, `format` lays it out, and `names_at` says which names fit
+  at the cursor. The SQL drivers share `timora-drivers/src/sql`, and give it their own
+  scanner. See [decision 24](decisions/0024-reading-queries.md).
 - Listing objects and counting rows are separate calls, so a slow count never
   delays the list.
 - Drivers write results to a `QueryOutput`, which applies the limits and builds
@@ -304,9 +308,11 @@ activity bar, the sidebar and the status bar; the rest belongs to `QueryPane`.
   `settings.json`, next to `connections.json`, with the font of the interface. The
   editor and the results keep the monospaced font of the theme. A file that cannot be read means Morpho
   in the mode of the system.
-- `search.rs` finds tables and commands. It asks no server: tables come from the lists
-  the explorer has loaded, so those of a database nobody expanded are missing, which
-  the search says. Choosing a table selects it in the sidebar, and also opens it if its
+- `search.rs` finds tables and commands. Opening it lets each `Catalog` load the tables of every
+  database that its connection can see, one list after another and without expanding
+  anything. A connection that only a query uses is opened in the sidebar for it. Where a database needs a connection of its own, the search offers that instead,
+  because it can wake up a paused database on Azure. The text below says what is still
+  loading and what failed. Choosing a table selects it in the sidebar, and also opens it if its
   driver has a `browse` query. A new command of the menu belongs in its list too.
 - Hiding the sidebar or the results moves the focus to the query. Shortcuts do
   nothing while something that is not drawn has the focus.
@@ -332,7 +338,9 @@ into rows for the kit's tree, which draws only the visible ones.
   dot, one that failed a red dot, and any other a grey icon.
 - The menu of a table offers "Select Top 100" ("Show Documents" for MongoDB), "Design" and
   "Edit Data". A double click on a collection also shows its documents.
-- A level loads when it is expanded and is kept until it is refreshed.
+- A level loads when it is expanded and is kept until it is refreshed. The search and the
+  completion can load one that is not expanded. It loads again when the user first
+  expands it.
   Refreshing reloads what is visible below it and forgets the rest.
 - The session runs one request at a time, so row counts wait until no list is
   loading. A running count is cancelled when a list is needed, and repeated
@@ -396,6 +404,14 @@ run in the status bar of the window.
 - Colours for SQL and shell syntax come from the driver of the tab's connection, or without
   one from the first driver with that language, see
   [decision 9](decisions/0009-highlighting.md).
+- Before a run, the tab asks about every `DELETE` and `UPDATE` without `WHERE` in what would
+  run (`query/confirm.rs`). Nothing is sent before the answer.
+- `query/completion.rs` offers tables and columns. They come from the explorer
+  (`Explorer::names`), not from the session of the tab, where an extra request could disturb an
+  open transaction. If the connection is closed in the sidebar, this opens it there, unless
+  the user disconnected it. A new table is offered after a refresh.
+- A click on the name of a column sorts the loaded rows (`query/sorting.rs`), and no query
+  runs. See [decision 25](decisions/0025-sorting-loaded-rows.md).
 - Dropping a tab closes its session and cancels its query. Deleting the
   connection does the same for every tab that uses it.
 
@@ -413,6 +429,8 @@ run in the status bar of the window.
 - The driver turns the text that was typed into a value of the column, and says which
   columns can be changed. The app knows no types.
 - After saving, the rows are read again. After an error, what was not saved stays.
+- Selected rows are deleted after a question, at once and apart from the other changes,
+  which stay as they were typed.
 - While there are changes, the rows cannot be chosen again or reloaded. Closing the tab or
   quitting asks, because these changes are not kept on disk, and neither is the tab.
 

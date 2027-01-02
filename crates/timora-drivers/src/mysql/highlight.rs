@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use timora_core::{Highlighter, LineState, TokenKind};
 
+use crate::sql::complete;
+
 use super::scanner::{Piece, State};
 
 pub(super) struct MySqlSql;
@@ -35,6 +37,12 @@ impl Highlighter for MySqlSql {
             }
         });
     }
+}
+
+/// A name as a query has to write it.
+pub(super) fn quoted(name: &str) -> String {
+    let is_plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    complete::quoted(name, is_plain, &[KEYWORDS, TYPES], ('`', '`'))
 }
 
 fn word(text: &str, opens_bracket: bool) -> Option<TokenKind> {

@@ -2,6 +2,10 @@
 
 use std::ops::Range;
 
+use crate::sql::{self, Part, Token};
+
+use super::batches;
+
 /// What the scanner is inside of at the start of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -132,6 +136,44 @@ impl State {
         }
         index
     }
+}
+
+/// The script for [`crate::sql`]. It is cut at every `GO`.
+pub(super) fn tokens(script: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut state = State::Code;
+    let mut start = 0;
+    for line in script.split_inclusive('\n') {
+        // A comment ends before the line does.
+        let text = line.trim_end_matches(['\r', '\n']);
+        if state == State::Code && batches::separator(line).is_some() {
+            sql::push(&mut tokens, script, Part::Cut, start..start + text.len());
+        } else {
+            // Inside of a text the end of the line belongs to it.
+            let whole = state.after(text);
+            let text = if whole == State::Code { text } else { line };
+            let mut goes_on = state != State::Code;
+            state = state.scan(text, |piece, range| {
+                if std::mem::take(&mut goes_on) {
+                    sql::extend(&mut tokens, script, start + range.end);
+                    return;
+                }
+                let part = match piece {
+                    Piece::Text => Part::Text,
+                    Piece::Name => Part::Name,
+                    Piece::Comment => Part::Comment,
+                    Piece::Word if text[range.clone()].starts_with('@') => Part::Value,
+                    Piece::Word => Part::Word,
+                    Piece::Number => Part::Value,
+                    Piece::Sign => Part::Sign,
+                };
+                let range = start + range.start..start + range.end;
+                sql::push(&mut tokens, script, part, range);
+            });
+        }
+        start += line.len();
+    }
+    tokens
 }
 
 /// Every letter outside of ASCII counts, which needs no decoding.

@@ -430,3 +430,78 @@ fn the_menu_of_a_cell_changes_it(cx: &mut TestAppContext) {
     choose_item(&ui, "Set to NULL", cx);
     wait_for_label(&ui, "rows-summary", "2 rows, 1 row not saved", cx);
 }
+
+fn delete_second() -> RowChange {
+    RowChange::Delete {
+        key: vec![("id".into(), Value::Int(2))],
+        before: vec![
+            ("note".into(), Value::Null),
+            ("amount".into(), Value::Int(6)),
+        ],
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_is_deleted_after_a_question(cx: &mut TestAppContext) {
+    let (setup, ui, _) = open_editor(cx);
+    // Another row has a change that is not saved.
+    click_cell(&ui, 0, 1, cx);
+    replace(&ui, "changed", cx);
+    press(&ui, "enter", cx);
+
+    right_click(&ui, "6", cx);
+    choose_item(&ui, "Delete Row…", cx);
+    let (title, _) = ui.question(cx).expect("a question");
+    assert_eq!(title, "Delete 1 row from “orders”?");
+    // Enter on the question keeps the row.
+    press(&ui, "enter", cx);
+    ui.wait(cx);
+    assert_eq!(ui.question(cx), None);
+    assert!(setup.driver.state().saves.is_empty());
+
+    right_click(&ui, "6", cx);
+    choose_item(&ui, "Delete Row…", cx);
+    ui.answer("Delete", cx);
+    ui.wait_until("the rows again", cx, |_| {
+        asked(&setup, "rows dbo.orders 200") == 2
+    });
+    assert_eq!(setup.driver.state().saves[0].changes, [delete_second()]);
+    // The change to the other row is still there.
+    wait_for_label(&ui, "rows-summary", "2 rows, 1 row not saved", cx);
+}
+
+#[gpui_kit::test]
+fn selected_rows_are_deleted_together(cx: &mut TestAppContext) {
+    let (setup, ui, _) = open_editor(cx);
+    assert!(!ui.has("delete-selected", cx));
+    ui.click(("row-number", 0usize), cx);
+    let number = ui.with(cx, |window, _| {
+        window.find(("row-number", 1usize)).bounds().center()
+    });
+    ui.shift_click_at(number, cx);
+    setup.driver.state().save_ends = Some(Saved {
+        count: 0,
+        error: Some(DriverError::new(ErrorKind::Server, "Still needed.")),
+    });
+    ui.click("delete-selected", cx);
+    let (title, _) = ui.question(cx).expect("a question");
+    assert_eq!(title, "Delete 2 rows from “orders”?");
+    ui.answer("Delete", cx);
+    wait_for_label(&ui, "table-notice", "Not deleted", cx);
+    assert_eq!(setup.driver.state().saves[0].changes.len(), 2);
+    assert_eq!(asked(&setup, "rows dbo.orders 200"), 1);
+    assert_eq!(ui.label("rows-summary", cx).as_deref(), Some("2 rows"));
+}
+
+#[gpui_kit::test]
+fn a_new_row_goes_without_a_question(cx: &mut TestAppContext) {
+    let (setup, ui, _) = open_editor(cx);
+    ui.click("add-row", cx);
+    replace(&ui, "new", cx);
+    press(&ui, "enter", cx);
+    right_click(&ui, "new", cx);
+    choose_item(&ui, "Remove New Row", cx);
+    assert_eq!(ui.question(cx), None);
+    assert!(!ui.has("save-changes", cx));
+    assert!(setup.driver.state().saves.is_empty());
+}

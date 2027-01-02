@@ -73,6 +73,8 @@ csv = "1"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # See docs/decisions/0007-excel-files.md.
+# The version that gpui-kit uses for the names it offers in the editor.
+lsp-types = { version = "0.97", features = ["proposed"] }
 rust_xlsxwriter = { version = "0.107", features = ["constant_memory"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -83,6 +85,8 @@ tempfile = "3"
 tokio = { version = "1", default-features = false }
 tokio-util = { version = "0.7", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+# Already there because of `tokio-postgres`. Sorts letters with accents.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 timora-core = { path = "crates/timora-core" }

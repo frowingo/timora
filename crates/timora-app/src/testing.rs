@@ -26,7 +26,7 @@ use timora_core::{
     Capabilities, Column, Connection, ConnectionOptions, ConnectionString, DEFAULT_SIZE_LIMIT,
     DatabaseKind, DbObject, Driver, DriverError, DriverRuntime, EditableRows, ErrorKind, Filter,
     Folder, FolderParent, QueryLanguage, QueryOutput, Reach, RowChanges, RowCount, RowsRequest,
-    Saved, ServerMessage, Table, TableDesign, TableRowCount, Value,
+    Saved, ServerMessage, Table, TableDesign, TableRowCount, Unconditional, Value, WantedNames,
 };
 use timora_drivers::{MongoDb, MySql, SqlServer, Sqlite};
 use tokio_util::sync::CancellationToken;
@@ -262,6 +262,23 @@ impl Driver for FakeDriver {
     /// `change` counts how often it ran.
     fn only_reads(&self, query: &str) -> bool {
         !query.contains("change")
+    }
+
+    /// These need no server either.
+    fn unconditional(&self, query: &str) -> Vec<Unconditional> {
+        SqlServer.unconditional(query)
+    }
+
+    fn format(&self, query: &str) -> Option<String> {
+        SqlServer.format(query)
+    }
+
+    fn names_at(&self, query: &str, cursor: usize) -> Option<WantedNames> {
+        SqlServer.names_at(query, cursor)
+    }
+
+    fn quoted(&self, name: &str) -> String {
+        SqlServer.quoted(name)
     }
 
     fn folders(&self, parent: FolderParent) -> &'static [Folder] {

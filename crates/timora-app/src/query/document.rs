@@ -4,6 +4,7 @@ use std::{
     cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,12 +21,12 @@ use gpui_kit::{
     },
     prelude::FluentBuilder as _,
 };
-use timora_core::DatabaseKind;
+use timora_core::{DatabaseKind, Driver};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    BeautifyJson,
+    Beautify,
     file_view::{self, FileView},
     highlight, json,
     kept::{About, KeptFile, KeptTab},
@@ -542,9 +543,17 @@ impl QueryTab {
         let all = editor.text().clone();
         let whole = selection.is_empty();
         let revision = self.document.revision;
+        let layout = self.layout(cx).filter(|_| !self.offers_json(cx)).cloned();
         self.document.work = Some(cx.spawn_in(window, async move |this, cx| {
             let range = selection.clone();
             let format = cx.background_spawn(async move {
+                if let Some(driver) = layout {
+                    let text = match whole {
+                        true => all.to_string(),
+                        false => all.slice(range).to_string(),
+                    };
+                    return Ok(driver.format(&text).unwrap_or(text));
+                }
                 if whole {
                     return json::beautify(&all.to_string(), "");
                 }
@@ -578,8 +587,10 @@ impl QueryTab {
     ) {
         self.notice = None;
         if whole {
-            // Only the space changed, so it has nothing new to lose.
-            if !self.document.changed
+            // Only the space changed, so it has nothing new to lose. In a query the
+            // keywords can have changed too.
+            if self.document.kind == Kind::Json
+                && !self.document.changed
                 && let Some(file) = &mut self.document.file
             {
                 file.clean.push(Rope::from(text.as_str()));
@@ -592,6 +603,14 @@ impl QueryTab {
                 editor.replace(text, window, cx);
             });
         }
+    }
+
+    /// What lays out the queries of this tab, if their database has a layout.
+    fn layout<'a>(&self, cx: &'a App) -> Option<&'a Arc<dyn Driver>> {
+        let language = self.document.kind.language()?;
+        let connections = self.connections.read(cx);
+        let driver = connections.language(self.document.colours_of, language)?;
+        driver.format("").is_some().then_some(driver)
     }
 
     /// Whether there is JSON to format, in the selection or in all of the text.
@@ -610,12 +629,12 @@ impl QueryTab {
         };
         let tab = tab.read(cx);
         let menu = default_context_menu(menu, tab.editor.read(cx).context_menu_capabilities());
-        match tab.offers_json(cx) {
-            true => menu
-                .separator()
-                .menu("Beautify JSON", Box::new(BeautifyJson)),
-            false => menu,
-        }
+        let label = match tab.offers_json(cx) {
+            true => "Beautify JSON",
+            false if tab.layout(cx).is_some() => "Beautify SQL",
+            false => return menu,
+        };
+        menu.separator().menu(label, Box::new(Beautify))
     }
 
     pub(super) fn render_kind(&self, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
@@ -626,12 +645,13 @@ impl QueryTab {
         let language = self.target.as_ref().map(|_| self.query_kind());
         let fits = move |kind: &&Kind| !kind.is_query() || language.is_none_or(|own| own == **kind);
         let decided = self.document.decided;
+        let offers_layout = kind == Kind::Json || self.layout(cx).is_some();
         h_flex()
             .gap_1()
             .flex_shrink_0()
-            .when(kind == Kind::Json, |this| {
+            .when(offers_layout, |this| {
                 this.child(
-                    Button::new("beautify-json")
+                    Button::new("beautify")
                         .ghost()
                         .small()
                         .label("Beautify")

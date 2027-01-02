@@ -8471,6 +8471,7 @@ dependencies = [
  "encoding_rs",
  "gpui-kit",
  "image",
+ "lsp-types",
  "mongodb",
  "percent-encoding",
  "rusqlite",
@@ -8483,6 +8484,7 @@ dependencies = [
  "timora-drivers",
  "tokio",
  "tokio-util",
+ "unicode-normalization",
  "uuid",
 ]
 

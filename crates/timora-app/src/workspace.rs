@@ -26,8 +26,8 @@ use crate::{
     history::{HistoryPanel, Reopen},
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, PaneEvent,
-        QueryPane, Restored, RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
+        Beautify, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, PaneEvent, QueryPane,
+        Restored, RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
     },
     search,
     settings::SettingsPanel,
@@ -93,7 +93,7 @@ impl Workspace {
     ) -> Self {
         theme::follow_system(window, cx);
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
-        let queries = cx.new(|cx| QueryPane::new(connections.clone(), tabs, window, cx));
+        let queries = cx.new(|cx| QueryPane::new(connections.clone(), &explorer, tabs, window, cx));
         let kept = |name: &str| data.as_ref().map(|data| data.join(name));
         let files = cx.new(|cx| FilesPanel::new(kept("folders.json"), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(kept("history.json"), window, cx));
@@ -332,7 +332,9 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return;
         }
-        let search = search::Search::open(&self.explorer, window, cx);
+        let used = self.queries.read(cx).connected(cx);
+        let used: Vec<_> = used.map(|connection| connection.id).collect();
+        let search = search::Search::open(&self.explorer, &used, window, cx);
         let answer = cx.subscribe_in(
             &search,
             window,
@@ -568,7 +570,7 @@ impl Render for Workspace {
                 this.queries
                     .update(cx, |pane, cx| pane.save_active(true, window, cx));
             }))
-            .on_action(cx.listener(|this, _: &BeautifyJson, window, cx| {
+            .on_action(cx.listener(|this, _: &Beautify, window, cx| {
                 this.queries
                     .update(cx, |pane, cx| pane.beautify_active(window, cx));
             }))

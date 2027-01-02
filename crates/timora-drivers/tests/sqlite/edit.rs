@@ -64,6 +64,19 @@ fn update(id: i64, column: &str, before: Value, after: Option<&str>) -> RowChang
     }
 }
 
+/// Deletes a row as it was read.
+fn delete(rows: &EditableRows, row: usize) -> RowChange {
+    let values = rows.columns.iter().zip(&rows.rows[row]);
+    let values = values
+        .filter_map(|(column, value)| Some((column.is_key, (column.name.clone(), value.clone()?))));
+    let (key, before): (Vec<_>, Vec<_>) = values.partition(|(is_key, _)| *is_key);
+    let named = |values: Vec<(bool, (String, Value))>| values.into_iter().map(|(_, v)| v).collect();
+    RowChange::Delete {
+        key: named(key),
+        before: named(before),
+    }
+}
+
 #[tokio::test]
 async fn what_was_typed_becomes_a_value_of_the_column() {
     // Type, value before, what is typed, value after or a part of the error.
@@ -259,4 +272,55 @@ async fn a_row_needs_a_key() {
     let saved = save(&mut database, "nulls", vec![change(key, "b")]).await;
     assert_eq!(saved.count, 0);
     assert_eq!(database.number("SELECT sum(b) FROM nulls").await, 2);
+}
+
+#[tokio::test]
+async fn rows_are_deleted_together_or_not_at_all() {
+    let mut database = Database::with(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY); \
+         CREATE TABLE child (parent INTEGER REFERENCES parent (id)); \
+         INSERT INTO parent VALUES (1), (2), (3); INSERT INTO child VALUES (2)",
+    )
+    .await;
+    let rows = read(&mut database, "parent", None).await;
+    // Another table needs the second one.
+    let both = vec![delete(&rows, 0), delete(&rows, 1)];
+    let saved = save(&mut database, "parent", both).await;
+    assert!(saved.count == 0 && saved.error.is_some(), "{saved:?}");
+    let rows = read(&mut database, "parent", None).await;
+    assert_eq!(rows.rows.len(), 3);
+
+    let others = vec![delete(&rows, 0), delete(&rows, 2)];
+    let saved = save(&mut database, "parent", others).await;
+    assert_eq!((saved.count, saved.error), (2, None));
+    let left = read(&mut database, "parent", None).await.rows;
+    assert_eq!(left, [[Some(Value::Int(2))]]);
+    // It is gone by now.
+    let saved = save(&mut database, "parent", vec![delete(&rows, 0)]).await;
+    let message = saved.error.unwrap().message;
+    assert!(message.contains("Somebody else"), "{message}");
+    let without_key = RowChange::Delete {
+        key: Vec::new(),
+        before: Vec::new(),
+    };
+    let saved = save(&mut database, "parent", vec![without_key]).await;
+    let message = saved.error.unwrap().message;
+    assert!(message.contains("key of this table"), "{message}");
+}
+
+#[tokio::test]
+async fn a_row_is_deleted_only_as_it_was_read() {
+    let mut database = Database::with(
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, b TEXT COLLATE NOCASE, c REAL, d BLOB, e); \
+         INSERT INTO a VALUES (1, 'x', 0.1, x'00ff', NULL)",
+    )
+    .await;
+    let rows = read(&mut database, "a", None).await;
+    database.run("UPDATE a SET b = 'X'").await;
+    let saved = save(&mut database, "a", vec![delete(&rows, 0)]).await;
+    assert!(saved.error.unwrap().message.contains("Somebody else"));
+    let rows = read(&mut database, "a", None).await;
+    let saved = save(&mut database, "a", vec![delete(&rows, 0)]).await;
+    assert_eq!((saved.count, saved.error), (1, None));
+    assert!(read(&mut database, "a", None).await.rows.is_empty());
 }

@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use timora_core::{Highlighter, LineState, TokenKind};
 
+use crate::sql::{self, Part, Token};
+
 pub(super) struct CosmosSql;
 
 /// The only thing that goes on in the next line.
@@ -16,17 +18,25 @@ impl Highlighter for CosmosSql {
     }
 
     fn tokens(&self, line: &str, start: LineState, found: &mut dyn FnMut(Range<usize>, TokenKind)) {
-        scan(line, start, found);
+        scan(line, start, |range, kind| {
+            if let Some(kind) = kind {
+                found(range, kind);
+            }
+        });
     }
 }
 
-fn scan(line: &str, start: LineState, mut found: impl FnMut(Range<usize>, TokenKind)) -> LineState {
+fn scan(
+    line: &str,
+    start: LineState,
+    mut found: impl FnMut(Range<usize>, Option<TokenKind>),
+) -> LineState {
     let bytes = line.as_bytes();
     let comment_end = |from: usize| line[from..].find("*/").map(|length| from + length + 2);
     let mut at = 0;
     if start == IN_COMMENT {
         let end = comment_end(0);
-        found(0..end.unwrap_or(line.len()), TokenKind::Comment);
+        found(0..end.unwrap_or(line.len()), Some(TokenKind::Comment));
         match end {
             Some(end) => at = end,
             None => return IN_COMMENT,
@@ -46,7 +56,7 @@ fn scan(line: &str, start: LineState, mut found: impl FnMut(Range<usize>, TokenK
         } else if line[at..].starts_with("/*") {
             let end = comment_end(at + 2);
             at = end.unwrap_or(line.len());
-            found(from..at, TokenKind::Comment);
+            found(from..at, Some(TokenKind::Comment));
             if end.is_none() {
                 return IN_COMMENT;
             }
@@ -81,11 +91,46 @@ fn scan(line: &str, start: LineState, mut found: impl FnMut(Range<usize>, TokenK
         if !first.is_whitespace() {
             after_dot = first == '.';
         }
-        if let Some(kind) = kind {
+        if !first.is_whitespace() {
             found(from..at, kind);
         }
     }
     LineState::default()
+}
+
+/// The query for [`crate::sql`].
+pub(super) fn tokens(query: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut state = LineState::default();
+    let mut start = 0;
+    for line in query.split_inclusive('\n') {
+        // The line belongs to the comment that goes on behind it.
+        let text = line.trim_end_matches(['\r', '\n']);
+        let goes_on = scan(text, state, |_, _| {}) == IN_COMMENT;
+        let text = if goes_on { line } else { text };
+        let mut in_comment = state == IN_COMMENT;
+        state = scan(text, state, |range, kind| {
+            if std::mem::take(&mut in_comment) {
+                sql::extend(&mut tokens, query, start + range.end);
+                return;
+            }
+            let first = text[range.clone()].chars().next().unwrap_or_default();
+            let part = match kind {
+                Some(TokenKind::Text) => Part::Text,
+                Some(TokenKind::Comment) => Part::Comment,
+                Some(TokenKind::Number | TokenKind::Variable) => Part::Value,
+                _ if first.is_alphanumeric() || first == '_' => Part::Word,
+                _ => Part::Sign,
+            };
+            tokens.push(Token {
+                part,
+                text: &text[range.clone()],
+                range: start + range.start..start + range.end,
+            });
+        });
+        start += line.len();
+    }
+    tokens
 }
 
 fn is_keyword(text: &str) -> bool {

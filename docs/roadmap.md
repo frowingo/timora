@@ -118,7 +118,15 @@ Icon, themes and window as described in `docs/design/README.md`.
 - [ ] Have Apple check it (notarization), before anyone else gets it
 - [ ] List the licences of all libraries in the app, before anyone else gets it
 
+## Writing queries faster
+
+- [x] Ask before a `DELETE` or `UPDATE` without `WHERE` runs, lay out SQL, and offer the names of
+  tables and columns. See `docs/decisions/0024-reading-queries.md`
+- [x] Sort a result by a click on a column. See `docs/decisions/0025-sorting-loaded-rows.md`
+- [x] Search the tables of all databases of the open connections
+- [x] Delete rows and documents in "Edit Data". See `docs/decisions/0026-deleting-rows.md`
+
 ## Later
 
-Deleting rows and documents, autocomplete, Redis, Entra ID sign-in,
+Offering names in MongoDB and Azure Cosmos DB queries, and laying out MongoDB queries, Redis, Entra ID sign-in,
 SSH tunnels, Windows and Linux packages.

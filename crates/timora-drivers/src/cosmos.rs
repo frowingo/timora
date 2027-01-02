@@ -23,6 +23,8 @@ use timora_core::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::sql;
+
 use connect::error_for_user;
 use value::Item;
 
@@ -65,6 +67,11 @@ impl Driver for CosmosDb {
     /// The language has no way to change anything.
     fn only_reads(&self, _query: &str) -> bool {
         true
+    }
+
+    fn format(&self, query: &str) -> Option<String> {
+        let dialect = sql::Dialect::default();
+        Some(sql::format::format(query, dialect, highlight::tokens))
     }
 
     fn highlighter(&self) -> Option<&'static dyn Highlighter> {

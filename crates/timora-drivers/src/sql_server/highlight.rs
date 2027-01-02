@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use timora_core::{Highlighter, LineState, TokenKind};
 
+use crate::sql::complete;
+
 use super::{
     batches::separator,
     scanner::{Piece, State},
@@ -55,6 +57,12 @@ enum Before {
     Dot,
     By,
     Other,
+}
+
+/// A name as a query has to write it.
+pub(super) fn quoted(name: &str) -> String {
+    let is_plain = |character: char| character.is_alphanumeric() || character == '_';
+    complete::quoted(name, is_plain, &[KEYWORDS, TYPES], ('[', ']'))
 }
 
 fn word(text: &str, before: Before, opens_bracket: bool) -> Option<TokenKind> {

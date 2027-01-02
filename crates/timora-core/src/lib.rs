@@ -13,6 +13,7 @@ mod highlight;
 mod objects;
 mod output;
 mod row_count;
+mod script;
 mod value;
 
 pub use bridge::{
@@ -35,4 +36,5 @@ pub use output::{
     Interrupted, MESSAGE_LIMIT, MessageKind, QueryEvent, QueryOutput, RESULT_LIMIT, ServerMessage,
 };
 pub use row_count::RowCount;
+pub use script::{Names, Unconditional, WantedNames};
 pub use value::{Column, Document, Row, Value};

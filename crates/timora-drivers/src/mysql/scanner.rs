@@ -2,6 +2,10 @@
 
 use std::ops::Range;
 
+use crate::sql::{self, Part, Token};
+
+use super::script;
+
 /// What the scanner is inside of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum State {
@@ -133,6 +137,34 @@ fn end_of_quoted(rest: &[u8], quote: u8) -> Option<usize> {
         }
     }
     None
+}
+
+/// The script for [`crate::sql`]. It is cut where the driver cuts it, because the
+/// delimiter can be another one than the semicolon.
+pub(super) fn tokens(script: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    for statement in script::split(script) {
+        // The text is a part of the script.
+        let start = statement.text.as_ptr().addr() - script.as_ptr().addr();
+        State::Code.scan(statement.text, |piece, range| {
+            let part = match piece {
+                Piece::Text => Part::Text,
+                Piece::Name => Part::Name,
+                Piece::Comment => Part::Comment,
+                Piece::Word => Part::Word,
+                Piece::Number | Piece::Variable => Part::Value,
+                Piece::Sign => Part::Sign,
+            };
+            let range = start + range.start..start + range.end;
+            sql::push(&mut tokens, script, part, range);
+        });
+        let end = start + statement.text.len();
+        let rest = script.get(end..).unwrap_or_default();
+        if !rest.trim().is_empty() {
+            sql::push(&mut tokens, script, Part::Cut, end..end);
+        }
+    }
+    tokens
 }
 
 fn is_not_line_end(byte: u8) -> bool {

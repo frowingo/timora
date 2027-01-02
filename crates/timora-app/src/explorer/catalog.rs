@@ -1,14 +1,14 @@
 //! What an open connection contains, loaded level by level.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
-use gpui_kit::{Context, Entity, SharedString, Task};
+use gpui_kit::{App, Context, Entity, SharedString, Task};
 use timora_core::{
-    Answer, Capabilities, DbObject, DriverError, Event, EventKind, Folder, FolderParent, Reach,
-    RequestHandle, RequestId, RowCount, Session, Table, TableRowCount,
+    Answer, Capabilities, DbObject, DriverError, Event, EventKind, Folder, FolderParent, Names,
+    Reach, RequestHandle, RequestId, RowCount, Session, Table, TableRowCount,
 };
 
 use crate::connections::{Connections, Problem, SavedConnection};
@@ -106,10 +106,23 @@ pub struct Item {
     pub rows: Option<RowCount>,
 }
 
+/// A name for a query that is being written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownName {
+    /// To write in front of it.
+    pub schema: Option<String>,
+    pub name: String,
+    /// The type of a column, or its table. Can be empty.
+    pub detail: SharedString,
+}
+
 /// A place that has been expanded.
 #[derive(Default)]
 struct Level {
     expanded: bool,
+    /// It was expanded before. A list that only the search asked for can be old by the
+    /// time the user looks at it, so then it is loaded again.
+    seen: bool,
     /// The list being loaded. Dropping it cancels the request.
     request: Option<Pending>,
     /// Stays while the list is loaded again.
@@ -136,9 +149,23 @@ struct DatabaseLink {
     session: Option<Session>,
     connecting: Option<RequestHandle>,
     connected: bool,
+    /// Only the search needs it, for one list after another of many databases.
+    brief: bool,
     /// Closes the connection when it has had nothing to do for a while.
     closing: Option<Task<()>>,
     _events: Task<()>,
+}
+
+/// How much the search looks through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Searched {
+    /// What is loaded.
+    Loaded,
+    /// What the open connection can see.
+    Reachable,
+    /// Also databases that need a connection of their own. That can wake up one that
+    /// sleeps and costs money when it is awake, so the user has to choose it.
+    Everything,
 }
 
 enum Link {
@@ -178,13 +205,21 @@ pub struct Catalog {
     reach: Reach,
     /// The connections to other databases, if `session` cannot see them.
     others: HashMap<String, DatabaseLink>,
+    searched: Searched,
+    /// The databases that a query being written is for. Their connections stay open for a
+    /// while, because the next name will be needed soon.
+    written_for: HashSet<String>,
+    /// The folders that the search still needs. They are loaded one at a time, after what
+    /// the user wants to see.
+    unsearched: VecDeque<Place>,
 }
 
 impl Catalog {
-    /// Starts connecting.
+    /// Starts connecting. Without `show` the sidebar does not expand it.
     pub fn open(
         connection: SavedConnection,
         connections: Entity<Connections>,
+        show: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut catalog = Self {
@@ -201,8 +236,14 @@ impl Catalog {
             database: None,
             reach: Reach::Server,
             others: HashMap::new(),
+            searched: Searched::Loaded,
+            written_for: HashSet::new(),
+            unsearched: VecDeque::new(),
         };
         catalog.connect(cx);
+        if !show {
+            catalog.collapse(&Place::Server, cx);
+        }
         catalog
     }
 
@@ -285,33 +326,238 @@ impl Catalog {
         self.levels.get(place)?.warning.as_ref()
     }
 
-    /// Every object with rows that is loaded, database by database, with its folder.
-    pub fn tables(&self, folders: &[Folder]) -> Vec<(Place, &Item)> {
+    /// The folders that list objects with rows, database by database.
+    fn table_folders(&self, cx: &App) -> impl Iterator<Item = Place> + use<'_> {
+        let connections = self.connections.read(cx);
+        let folders = connections.folders(self.connection.kind, FolderParent::Database);
         let server = self.levels.get(&Place::Server);
         let databases = match server.and_then(|server| server.contents.as_ref()) {
             Some(Ok(Contents::Databases(names))) => names.as_slice(),
             _ => &[],
         };
+        databases.iter().flat_map(|name| {
+            let folders = folders.iter().filter(|folder| folder.has_rows());
+            folders.map(|folder| Place::Database(name.clone()).folder(*folder))
+        })
+    }
+
+    /// Every object with rows that is loaded, with its folder.
+    pub fn tables(&self, cx: &App) -> Vec<(Place, &Item)> {
         let mut found = Vec::new();
-        for name in databases {
-            for folder in folders.iter().filter(|folder| folder.has_rows()) {
-                let place = Place::Database(name.clone()).folder(*folder);
-                let level = self.levels.get(&place);
-                if let Some(Ok(Contents::Objects(items))) =
-                    level.and_then(|level| level.contents.as_ref())
-                {
-                    found.extend(items.iter().map(|item| (place.clone(), item)));
-                }
+        for place in self.table_folders(cx) {
+            let level = self.levels.get(&place);
+            if let Some(Ok(Contents::Objects(items))) =
+                level.and_then(|level| level.contents.as_ref())
+            {
+                found.extend(items.iter().map(|item| (place.clone(), item)));
             }
         }
         found
+    }
+
+    /// Loads what the search needs, without showing it in the sidebar.
+    pub fn search(&mut self, searched: Searched, cx: &mut Context<Self>) {
+        self.searched = self.searched.max(searched);
+        let server = self.levels.get(&Place::Server);
+        let is_known =
+            server.is_some_and(|level| level.contents.is_some() || level.request.is_some());
+        if self.searched > Searched::Loaded && self.is_connected() && !is_known {
+            self.load(&Place::Server, cx);
+        }
+        self.queue_search(cx);
+        self.count_next(cx);
+        cx.notify();
+    }
+
+    fn queue_search(&mut self, cx: &App) {
+        let missing = self.table_folders(cx).filter(|place| match self.searched {
+            Searched::Loaded => false,
+            Searched::Reachable => self.other_database(place).is_none() && !self.is_loaded(place),
+            Searched::Everything => !self.is_loaded(place),
+        });
+        self.unsearched = missing.collect();
+    }
+
+    fn is_loaded(&self, place: &Place) -> bool {
+        let level = self.levels.get(place);
+        level.is_some_and(|level| matches!(level.contents, Some(Ok(_))))
+    }
+
+    /// How many databases the search waits for.
+    pub fn databases_to_search(&self) -> usize {
+        if matches!(self.link, Link::Connecting) {
+            return 1;
+        }
+        let loading = self
+            .levels
+            .iter()
+            .filter(|(_, level)| level.request.is_some());
+        let waiting = self
+            .unsearched
+            .iter()
+            .chain(loading.map(|(place, _)| place));
+        let databases: HashSet<_> = waiting.filter_map(Place::database).collect();
+        databases.len()
+    }
+
+    /// How many databases have lists that could not be loaded.
+    pub fn databases_not_searched(&self, cx: &App) -> usize {
+        let failed = self.table_folders(cx).filter(|place| {
+            let level = self.levels.get(place);
+            level.is_some_and(|level| matches!(level.contents, Some(Err(_))))
+        });
+        let databases = failed.filter_map(|place| place.database().map(str::to_owned));
+        databases.collect::<HashSet<_>>().len()
+    }
+
+    /// How many databases are only searched if the user wants it.
+    pub fn databases_to_offer(&self, cx: &App) -> usize {
+        if !self.is_connected() || self.searched == Searched::Everything {
+            return 0;
+        }
+        let places = self.table_folders(cx);
+        let places =
+            places.filter(|place| self.other_database(place).is_some() && !self.is_loaded(place));
+        let databases = places.filter_map(|place| place.database().map(str::to_owned));
+        databases.collect::<HashSet<_>>().len()
+    }
+
+    /// The names that fit at a place of a query, as far as they are known. `None` until
+    /// the lists have arrived, which this asks for.
+    pub fn names(
+        &mut self,
+        database: Option<&str>,
+        names: &Names,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<KnownName>> {
+        match self.link {
+            Link::Connecting => return None,
+            Link::Closed(_) => return Some(Vec::new()),
+            Link::Open => {}
+        }
+        // The server says which one it is right after connecting.
+        let Some(database) = database.or(self.database.as_deref()).map(str::to_owned) else {
+            return Some(Vec::new());
+        };
+        self.written_for.insert(database.clone());
+        let connections = self.connections.read(cx);
+        let folders = connections.folders(self.connection.kind, FolderParent::Database);
+        let folders = folders.iter().filter(|folder| folder.has_rows());
+        let parent = Place::Database(database.clone());
+        let folders: Vec<_> = folders
+            .map(|folder| parent.clone().folder(*folder))
+            .collect();
+        if !self.have_loaded(&folders, cx) {
+            return None;
+        }
+        let tables = folders.iter().flat_map(|folder| {
+            let objects = self.objects(folder).iter();
+            objects.map(move |item| (folder, &item.object))
+        });
+        let default_schema = self.capabilities.and_then(|can| can.default_schema);
+        let same = |left: &str, right: &str| left.to_lowercase() == right.to_lowercase();
+        // Where there are no schemas, the database stands in their place.
+        let is_in = |table: &Table, schema: &str| {
+            same(table.schema.as_deref().unwrap_or(&database), schema)
+        };
+        let wanted = match names {
+            Names::Tables {
+                schema: Some(schema),
+            } => {
+                let tables = tables.filter(|(_, table)| is_in(table, schema));
+                let found = tables.map(|(_, table)| KnownName {
+                    schema: None,
+                    name: table.name.clone(),
+                    detail: SharedString::default(),
+                });
+                return Some(found.collect());
+            }
+            Names::Tables { schema: None } => {
+                let found = tables.map(|(_, table)| KnownName {
+                    schema: table
+                        .schema
+                        .clone()
+                        .filter(|schema| Some(schema.as_str()) != default_schema),
+                    name: table.name.clone(),
+                    detail: SharedString::default(),
+                });
+                return Some(found.collect());
+            }
+            Names::Columns(wanted) => wanted,
+        };
+        let tables: Vec<_> = tables.collect();
+        let wanted = wanted.iter().filter_map(|wanted| {
+            let named = tables.iter().filter(|(_, table)| {
+                let schema = wanted.schema.as_deref().or(default_schema);
+                same(&table.name, &wanted.name) && schema.is_none_or(|schema| is_in(table, schema))
+            });
+            // Some servers have names that differ only in case.
+            let (folder, table) = named.max_by_key(|(_, table)| table.name == wanted.name)?;
+            Some(((*folder).clone(), (*table).clone()))
+        });
+        let connections = self.connections.read(cx);
+        let wanted = wanted.filter(|(folder, _)| {
+            let Place::Folder(_, folder) = folder else {
+                return false;
+            };
+            let parent = FolderParent::ObjectIn(*folder);
+            let below = connections.folders(self.connection.kind, parent);
+            below.contains(&Folder::Columns)
+        });
+        let wanted: Vec<_> = wanted
+            .map(|(folder, table)| {
+                let name = table.name.clone();
+                (name, folder.object(table).folder(Folder::Columns))
+            })
+            .collect();
+        let places: Vec<_> = wanted.iter().map(|(_, place)| place.clone()).collect();
+        if !self.have_loaded(&places, cx) {
+            return None;
+        }
+        let found = wanted.iter().flat_map(|(table, place)| {
+            self.objects(place).iter().map(|item| KnownName {
+                schema: None,
+                name: item.object.name.clone(),
+                detail: match wanted.len() {
+                    1 => item.detail.clone(),
+                    _ => table.into(),
+                },
+            })
+        });
+        Some(found.collect())
+    }
+
+    /// Whether these lists are there or cannot be had. Asks for those that are missing.
+    fn have_loaded(&mut self, places: &[Place], cx: &mut Context<Self>) -> bool {
+        let mut have_loaded = true;
+        for place in places {
+            let level = self.levels.get(place);
+            if level.is_some_and(|level| level.contents.is_some()) {
+                continue;
+            }
+            have_loaded = false;
+            if level.is_none_or(|level| level.request.is_none()) {
+                self.load(place, cx);
+            }
+        }
+        have_loaded
+    }
+
+    fn objects(&self, place: &Place) -> &[Item] {
+        let level = self.levels.get(place);
+        match level.and_then(|level| level.contents.as_ref()) {
+            Some(Ok(Contents::Objects(items))) => items,
+            _ => &[],
+        }
     }
 
     /// Shows a place and loads it if needed. After a failure this tries again.
     pub fn expand(&mut self, place: &Place, cx: &mut Context<Self>) {
         let level = self.levels.entry(place.clone()).or_default();
         level.expanded = true;
-        let needs_list = level.request.is_none() && !matches!(level.contents, Some(Ok(_)));
+        let is_new = !std::mem::replace(&mut level.seen, true);
+        let needs_list =
+            level.request.is_none() && (is_new || !matches!(level.contents, Some(Ok(_))));
         match self.link {
             Link::Closed(_) => self.connect(cx),
             Link::Open if needs_list => self.load(place, cx),
@@ -415,6 +661,7 @@ impl Catalog {
         self.others.clear();
         self.counting = None;
         self.uncounted.clear();
+        self.unsearched.clear();
         for level in self.levels.values_mut() {
             level.request = None;
         }
@@ -443,6 +690,7 @@ impl Catalog {
                     }
                     self.link = Link::Open;
                     self.refresh(&Place::Server, cx);
+                    self.search(Searched::Loaded, cx);
                 }
                 Err(error) => self.fail(Problem::from(&error), cx),
             }
@@ -469,7 +717,7 @@ impl Catalog {
             })
             .map(|(place, _)| place.clone())
         {
-            self.show_list(&place, result);
+            self.show_list(&place, result, cx);
         }
         self.count_next(cx);
         cx.notify();
@@ -508,6 +756,9 @@ impl Catalog {
         let opening = self
             .connections
             .update(cx, |connections, cx| connections.open(&connection, cx));
+        let mut below = self.levels.iter();
+        let brief = !self.written_for.contains(database)
+            && !below.any(|(place, level)| level.expanded && place.database() == Some(database));
         let name = database.to_owned();
         let events = cx.spawn(async move |this, cx| {
             let mut events = match opening.await {
@@ -542,6 +793,7 @@ impl Catalog {
                 session: None,
                 connecting: None,
                 connected: false,
+                brief,
                 closing: None,
                 _events: events,
             },
@@ -609,6 +861,7 @@ impl Catalog {
     /// if they are not open yet, as after a cancellation, or else in a while.
     fn close_idle(&mut self, cx: &mut Context<Self>) {
         let (levels, uncounted, counting) = (&self.levels, &self.uncounted, &self.counting);
+        let written_for = &self.written_for;
         self.others.retain(|database, link| {
             let below = |place: &Place| place.database() == Some(database);
             let is_busy = uncounted.iter().any(below)
@@ -625,11 +878,22 @@ impl Catalog {
                     let _ = this.update(cx, |this, _| this.others.remove(&database));
                 }));
             }
-            is_busy || link.connected
+            let is_shown = || {
+                levels
+                    .iter()
+                    .any(|(place, level)| below(place) && level.expanded)
+            };
+            let is_brief = link.brief && !written_for.contains(database) && !is_shown();
+            is_busy || link.connected && !is_brief
         });
     }
 
-    fn show_list(&mut self, place: &Place, result: Result<Answer, DriverError>) {
+    fn show_list(
+        &mut self,
+        place: &Place,
+        result: Result<Answer, DriverError>,
+        cx: &mut Context<Self>,
+    ) {
         let contents = match result {
             Ok(Answer::Databases(names)) => Ok(Contents::Databases(names)),
             Ok(Answer::Tables(tables)) => {
@@ -664,7 +928,9 @@ impl Catalog {
         }
         let has_tables = matches!(place, Place::Folder(_, folder) if folder.has_tables())
             && matches!(&contents, Ok(Contents::Objects(items)) if !items.is_empty());
+        let is_expanded = self.is_expanded(place);
         if has_tables
+            && is_expanded
             && self
                 .capabilities
                 .is_some_and(|can| can.estimated_row_counts)
@@ -674,6 +940,9 @@ impl Catalog {
         if let Some(level) = self.levels.get_mut(place) {
             level.request = None;
             level.contents = Some(contents);
+        }
+        if *place == Place::Server {
+            self.queue_search(cx);
         }
     }
 
@@ -789,7 +1058,9 @@ impl Catalog {
             let result = listing.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(names) => this.show_list(&Place::Server, Ok(Answer::Databases(names))),
+                    Ok(names) => {
+                        this.show_list(&Place::Server, Ok(Answer::Databases(names)), cx);
+                    }
                     Err(Problem { message, .. }) => {
                         let request = this.request(&Place::Server, cx);
                         if let Some(level) = this.levels.get_mut(&Place::Server) {
@@ -813,8 +1084,17 @@ impl Catalog {
         Some(Pending::Elsewhere { _task: task })
     }
 
+    /// Goes on with what waits until no list is loading: what the search needs, and then
+    /// the row counts.
     fn count_next(&mut self, cx: &mut Context<Self>) {
-        let listing = self.levels.values().any(|level| level.request.is_some());
+        let mut listing = self.levels.values().any(|level| level.request.is_some());
+        while !listing && let Some(place) = self.unsearched.pop_front() {
+            if !self.is_loaded(&place) {
+                self.load(&place, cx);
+                let level = self.levels.get(&place);
+                listing = level.is_some_and(|level| level.request.is_some());
+            }
+        }
         if !listing
             && self.counting.is_none()
             && let Some(place) = self.uncounted.front().cloned()

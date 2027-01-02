@@ -55,6 +55,19 @@ fn field(column: &str, type_name: &str, before: Option<Value>, after: Option<&st
     }
 }
 
+/// Deletes a row as it was read.
+fn delete(rows: &EditableRows, row: usize) -> RowChange {
+    let values = rows.columns.iter().zip(&rows.rows[row]);
+    let values = values
+        .filter_map(|(column, value)| Some((column.is_key, (column.name.clone(), value.clone()?))));
+    let (key, before): (Vec<_>, Vec<_>) = values.partition(|(is_key, _)| *is_key);
+    let named = |values: Vec<(bool, (String, Value))>| values.into_iter().map(|(_, v)| v).collect();
+    RowChange::Delete {
+        key: named(key),
+        before: named(before),
+    }
+}
+
 #[tokio::test]
 async fn fields_and_indexes_are_listed() {
     let Some(server) = server().await else { return };
@@ -249,4 +262,34 @@ async fn a_filter_finds_a_value_of_any_type() {
         ids.sort_unstable();
         assert_eq!(ids, expected, "{comparison:?} {value}");
     }
+}
+
+#[tokio::test]
+async fn documents_are_deleted_only_as_they_were_read() {
+    let Some(server) = server().await else { return };
+    let client = observer(server).await;
+    let gone = client.database("editing").collection("gone");
+    let id = ObjectId::parse_str("65f0c1a2b3c4d5e6f7a8b9c2").unwrap();
+    gone.insert_many([
+        doc! { "_id": id, "name": null, "tags": ["a", 1.5], "home": { "city": "İzmir" }, "a.b": 1 },
+        doc! { "_id": 2 },
+        doc! { "_id": 3, "name": "b" },
+    ])
+    .await
+    .unwrap();
+    let mut database = Database::open(server).await.unwrap();
+    let rows = read(&mut database, "gone", None).await;
+    let set = doc! { "$set": { "name": "c" } };
+    gone.update_one(doc! { "_id": 3 }, set).await.unwrap();
+    // Numbers come first. They are deleted one after another, until one fails.
+    let all = (0..3).map(|row| delete(&rows, row)).collect();
+    let saved = save(&mut database, "gone", all).await;
+    assert_eq!(saved.count, 1);
+    assert!(saved.error.unwrap().message.contains("Somebody else"));
+    let rows = read(&mut database, "gone", None).await;
+    assert_eq!(rows.rows.len(), 2);
+    let all = (0..2).map(|row| delete(&rows, row)).collect();
+    let saved = save(&mut database, "gone", all).await;
+    assert_eq!((saved.count, saved.error), (2, None));
+    assert_eq!(gone.count_documents(doc! {}).await.unwrap(), 0);
 }

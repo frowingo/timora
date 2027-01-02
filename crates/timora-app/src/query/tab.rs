@@ -1,12 +1,14 @@
 //! One query: its text, the session it runs on and its output.
 
+use std::sync::Arc;
+
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -20,13 +22,14 @@ use gpui_kit::{
     px, relative, rems,
 };
 use timora_core::{
-    Answer, DatabaseKind, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryLanguage,
-    QueryRequest, Reach, RequestHandle, ServerMessage, Session,
+    Answer, DatabaseKind, Driver, DriverError, ErrorKind, Event, EventKind, QueryEvent,
+    QueryLanguage, QueryRequest, Reach, RequestHandle, ServerMessage, Session,
 };
 
 use super::{
     CancelQuery, Place, RunQuery,
     columns::Columns,
+    confirm::ask,
     container::Containers,
     document::Document,
     export_all::{FullExport, Sent},
@@ -445,8 +448,8 @@ impl QueryTab {
 
     /// Runs the selected text, or all of it if nothing is selected.
     pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let switching = |link: &Link| link.switching.is_some();
-        if self.is_running() || self.link.as_ref().is_some_and(switching) {
+        // A question about the last run may still be open.
+        if !self.can_start() || window.has_active_dialog(cx) {
             return;
         }
         if !self.document.kind.is_query() {
@@ -471,7 +474,37 @@ impl QueryTab {
             cx.notify();
             return;
         }
+        let kind = self.target.as_ref().map(|target| target.connection.kind);
+        let changes = kind.map(|kind| self.connections.read(cx).unconditional(kind, &text));
+        match changes {
+            Some(changes) if !changes.is_empty() => {
+                ask(&changes, (text, lines_above), window, cx);
+            }
+            _ => self.run_text(text, lines_above, window, cx),
+        }
+    }
 
+    /// Runs what the user was asked about, unless something else began meanwhile.
+    pub(super) fn run_confirmed(
+        &mut self,
+        text: String,
+        lines_above: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_start() && self.target.is_some() {
+            self.run_text(text, lines_above, window, cx);
+        }
+    }
+
+    /// Runs a text that there is nothing more to ask about.
+    fn run_text(
+        &mut self,
+        text: String,
+        lines_above: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(target) = &self.target {
             let database = target.database.as_ref().map(ToString::to_string);
             let table = target.table.as_ref().map(ToString::to_string);
@@ -512,6 +545,11 @@ impl QueryTab {
         cx.notify();
     }
 
+    fn can_start(&self) -> bool {
+        let switching = |link: &Link| link.switching.is_some();
+        !self.is_running() && !self.link.as_ref().is_some_and(switching)
+    }
+
     fn sending(&self, text: String) -> Sent {
         let target = self.target.as_ref();
         let database = target.and_then(|target| target.database.as_ref());
@@ -548,6 +586,20 @@ impl QueryTab {
             }
         }
         cx.notify();
+    }
+
+    /// What is needed to offer names of tables and columns: who knows the language, the
+    /// connection and the database.
+    pub(super) fn names_for(
+        &self,
+        cx: &App,
+    ) -> Option<(Arc<dyn Driver>, SavedConnection, Option<String>)> {
+        let target = self.target.as_ref()?;
+        let language = self.document.kind.language()?;
+        let connections = self.connections.read(cx);
+        let driver = connections.language(Some(target.connection.kind), language)?;
+        let database = target.database.as_ref().map(ToString::to_string);
+        Some((Arc::clone(driver), target.connection.clone(), database))
     }
 
     fn text_to_run(&self, cx: &App) -> (String, u32) {

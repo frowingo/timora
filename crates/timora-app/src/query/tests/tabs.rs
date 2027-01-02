@@ -511,7 +511,9 @@ fn the_menu_of_the_editor_beautifies_json(cx: &mut TestAppContext) {
     let (_setup, ui, _) = setup(cx);
     let beautify = "Beautify JSON".to_owned();
     write(&ui, "SELECT 1", cx);
-    assert!(!menu_of_editor(&ui, cx).contains(&beautify));
+    let menu = menu_of_editor(&ui, cx);
+    assert!(!menu.contains(&beautify));
+    assert!(menu.contains(&"Beautify SQL".to_owned()));
     ui.escape(cx);
     write(&ui, "[1]", cx);
     assert!(menu_of_editor(&ui, cx).contains(&beautify));
@@ -525,7 +527,7 @@ fn beautifying_json_keeps_its_data_and_can_be_undone(cx: &mut TestAppContext) {
     let (_setup, ui, _) = setup(cx);
     let pasted = "{\"b\":12345678901234567890,\"b\":\"ş\"}";
     write(&ui, pasted, cx);
-    ui.command(BeautifyJson, cx);
+    ui.command(Beautify, cx);
     cx.run_until_parked();
     let formatted = "{\n  \"b\": 12345678901234567890,\n  \"b\": \"ş\"\n}";
     assert_eq!(text(&ui, cx), formatted);
@@ -540,7 +542,7 @@ fn beautifying_json_keeps_its_data_and_can_be_undone(cx: &mut TestAppContext) {
             window.press("shift-left", cx);
         }
     });
-    ui.command(BeautifyJson, cx);
+    ui.command(Beautify, cx);
     cx.run_until_parked();
     let formatted = "SELECT 1\n  [\n    1,\n    2\n  ]";
     assert_eq!(text(&ui, cx), formatted);

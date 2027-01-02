@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use timora_core::{Highlighter, LineState, TokenKind};
 
+use crate::sql::complete;
+
 use super::scanner::{HASH_BITS, Piece, State};
 
 pub(super) struct PostgreSql;
@@ -35,6 +37,15 @@ impl Highlighter for PostgreSql {
             }
         });
     }
+}
+
+/// A name as a query has to write it.
+pub(super) fn quoted(name: &str) -> String {
+    let is_plain = |character: char| {
+        // Without quotes the server changes capitals to small letters.
+        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+    };
+    complete::quoted(name, is_plain, &[KEYWORDS, TYPES], ('"', '"'))
 }
 
 fn word(text: &str, opens_bracket: bool) -> Option<TokenKind> {

@@ -327,12 +327,7 @@ pub(super) fn change(
             Ok(format!("INSERT INTO {name} ({names}) VALUES ({values})"))
         }
         RowChange::Update { key, fields } => {
-            // Without one the statement would change every row.
-            let has_all = columns
-                .iter()
-                .filter(|column| column.is_key)
-                .all(|column| key.iter().any(|(name, _)| *name == column.name));
-            if key.is_empty() || fields.is_empty() || !has_all {
+            if fields.is_empty() || !has_key(columns, key) {
                 return Err(key_changed());
             }
             let (mut set, mut conditions) = (Vec::new(), Vec::new());
@@ -351,6 +346,24 @@ pub(super) fn change(
             let (set, conditions) = (set.join(", "), conditions.join(" AND "));
             Ok(format!("UPDATE {name} SET {set} WHERE {conditions}"))
         }
+        RowChange::Delete { key, before } => {
+            if !has_key(columns, key) {
+                return Err(key_changed());
+            }
+            let mut conditions = Vec::new();
+            for (name, value) in key {
+                let is_still = find(columns, name)?.is_still(value, true)?;
+                conditions.push(is_still.ok_or_else(key_changed)?);
+            }
+            for (name, value) in before {
+                let column = find(columns, name)?;
+                if !matches!(value, Value::Cut { .. }) {
+                    conditions.extend(column.is_still(value, false)?);
+                }
+            }
+            let conditions = conditions.join(" AND ");
+            Ok(format!("DELETE FROM {name} WHERE {conditions}"))
+        }
     }
 }
 
@@ -359,6 +372,13 @@ fn key_changed() -> DriverError {
         ErrorKind::Server,
         "The key of this table has changed. Load the rows again.",
     )
+}
+
+/// Whether all columns of the key are there. Without one a statement would be about more
+/// than one row.
+fn has_key(columns: &[Column], key: &[(String, Value)]) -> bool {
+    let mut needed = columns.iter().filter(|column| column.is_key);
+    !key.is_empty() && needed.all(|column| key.iter().any(|(name, _)| *name == column.name))
 }
 
 fn writable<'a>(columns: &'a [Column], field: &FieldChange) -> Result<&'a Column, DriverError> {

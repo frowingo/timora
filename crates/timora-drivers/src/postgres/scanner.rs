@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use crate::sql::{self, Part, Token};
+
 /// What the scanner is inside of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -157,6 +159,23 @@ impl State {
         // An escaped character can be the last one of a line.
         index.min(bytes.len())
     }
+}
+
+/// The script for [`crate::sql`].
+pub(super) fn tokens(script: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    State::Code.scan(script, |piece, range| {
+        let part = match piece {
+            Piece::Text => Part::Text,
+            Piece::Name => Part::Name,
+            Piece::Comment => Part::Comment,
+            Piece::Word => Part::Word,
+            Piece::Number | Piece::Parameter => Part::Value,
+            Piece::Sign => Part::Sign,
+        };
+        sql::push(&mut tokens, script, part, range);
+    });
+    tokens
 }
 
 /// The end of a `$tag$` that starts here.

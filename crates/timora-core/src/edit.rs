@@ -93,6 +93,14 @@ pub enum RowChange {
     },
     /// Columns that are left out get their default.
     Insert { fields: Vec<FieldChange> },
+    Delete {
+        /// As in an update.
+        key: Vec<(String, Value)>,
+        /// What the other columns had. If one of them differs now, somebody else changed
+        /// the row, and it has to stay. Values that cannot be compared are left out, and
+        /// so are fields that a document did not have.
+        before: Vec<(String, Value)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
