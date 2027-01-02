@@ -26,8 +26,8 @@ use crate::{
     history::{HistoryPanel, Reopen},
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, PaneEvent,
-        QueryPane, Restored, RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
+        Beautify, CancelQuery, CloseQuery, DROP_GROUP, NewQuery, OpenFile, PaneEvent, QueryPane,
+        Restored, RunQuery, SaveQuery, SaveQueryAs, TabFolder, see_drags,
     },
     search,
     settings::SettingsPanel,
@@ -568,7 +568,7 @@ impl Render for Workspace {
                 this.queries
                     .update(cx, |pane, cx| pane.save_active(true, window, cx));
             }))
-            .on_action(cx.listener(|this, _: &BeautifyJson, window, cx| {
+            .on_action(cx.listener(|this, _: &Beautify, window, cx| {
                 this.queries
                     .update(cx, |pane, cx| pane.beautify_active(window, cx));
             }))

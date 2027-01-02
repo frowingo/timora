@@ -2,6 +2,7 @@
 
 mod closing;
 mod columns;
+mod confirm;
 mod container;
 mod document;
 mod export;
@@ -74,7 +75,7 @@ actions!(
         OpenFile,
         SaveQuery,
         SaveQueryAs,
-        BeautifyJson,
+        Beautify,
         CopyResult,
         CopyWithNames,
         CopyAsJson,

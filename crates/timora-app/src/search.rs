@@ -22,7 +22,7 @@ use crate::{
     files::OpenFolder,
     icons, keys,
     query::{
-        BeautifyJson, CancelQuery, CloseQuery, NewQuery, OpenFile, RunQuery, SaveQuery, SaveQueryAs,
+        Beautify, CancelQuery, CloseQuery, NewQuery, OpenFile, RunQuery, SaveQuery, SaveQueryAs,
     },
     theme::{UseDarkAppearance, UseLightAppearance, UseMonarch, UseMorpho, UseSystemAppearance},
     workspace::{
@@ -69,7 +69,7 @@ fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         ("Close Query", Box::new(CloseQuery)),
         ("Run Query", Box::new(RunQuery)),
         ("Cancel Query", Box::new(CancelQuery)),
-        ("Beautify JSON", Box::new(BeautifyJson)),
+        ("Beautify", Box::new(Beautify)),
         ("Add Connection…", Box::new(AddConnection)),
         ("Show or Hide Sidebar", Box::new(ToggleSidebar)),
         ("Show or Hide Results", Box::new(ToggleResults)),

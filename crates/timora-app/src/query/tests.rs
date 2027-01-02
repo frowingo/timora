@@ -19,6 +19,7 @@ mod columns;
 mod cosmos;
 mod edit;
 mod folding;
+mod language;
 mod mongo;
 mod past;
 mod postgres;

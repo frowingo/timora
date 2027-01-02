@@ -11,7 +11,7 @@ use secrecy::SecretString;
 use timora_core::{
     Answer, Capabilities, ConnectionOptions, ConnectionString, DatabaseKind, Driver, DriverError,
     DriverRuntime, ErrorKind, EventKind, Events, Folder, FolderParent, Highlighter,
-    MongoDbSettings, QueryLanguage, RequestHandle, Session, Table,
+    MongoDbSettings, QueryLanguage, RequestHandle, Session, Table, Unconditional,
 };
 
 pub use file::{ConnectionFile, ConnectionId, SavedConnection};
@@ -205,30 +205,45 @@ impl Connections {
             .is_some_and(|driver| driver.only_reads(query))
     }
 
-    /// A query that shows what is in a table, if the interface should offer it.
+    /// The statements of a query that change or delete rows without a condition.
+    pub fn unconditional(&self, kind: DatabaseKind, query: &str) -> Vec<Unconditional> {
+        self.driver(kind)
+            .map(|driver| driver.unconditional(query))
+            .unwrap_or_default()
+    }
+
     /// The folders at a place of such a database.
     pub fn folders(&self, kind: DatabaseKind, parent: FolderParent) -> &'static [Folder] {
         self.driver(kind)
             .map_or(&[], |driver| driver.folders(parent))
     }
 
+    /// A query that shows what is in a table, if the interface should offer it.
     pub fn browse(&self, kind: DatabaseKind, table: &Table) -> Option<String> {
         self.driver(kind)?.browse(table)
     }
 
-    /// Colours for the text of a query. Without a connection they are those of the
-    /// first database that has this language.
+    /// What knows the text of a query. Without a connection it is the first database
+    /// that has this language.
+    pub fn language(
+        &self,
+        kind: Option<DatabaseKind>,
+        language: QueryLanguage,
+    ) -> Option<&Arc<dyn Driver>> {
+        let mut drivers = self.drivers.iter();
+        match kind {
+            Some(kind) => self.driver(kind),
+            None => drivers.find(|driver| driver.capabilities().query_language == language),
+        }
+    }
+
+    /// Colours for the text of a query.
     pub fn highlighter(
         &self,
         kind: Option<DatabaseKind>,
         language: QueryLanguage,
     ) -> Option<&'static dyn Highlighter> {
-        let mut drivers = self.drivers.iter();
-        let driver = match kind {
-            Some(kind) => self.driver(kind),
-            None => drivers.find(|driver| driver.capabilities().query_language == language),
-        };
-        driver?.highlighter()
+        self.language(kind, language)?.highlighter()
     }
 
     /// Reads the password and starts connecting. Dropping the task stops both.
