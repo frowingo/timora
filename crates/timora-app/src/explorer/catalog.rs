@@ -385,6 +385,9 @@ impl Catalog {
 
     /// How many databases the search waits for.
     pub fn databases_to_search(&self) -> usize {
+        if matches!(self.link, Link::Connecting) {
+            return 1;
+        }
         let loading = self
             .levels
             .iter()

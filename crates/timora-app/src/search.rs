@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    connections::AddConnection,
+    connections::{AddConnection, ConnectionId},
     explorer::{Coverage, Explorer, FoundTable, Offer},
     files::OpenFolder,
     icons, keys,
@@ -118,8 +118,13 @@ fn matching<T>(entries: &[Entry<T>], text: &str) -> Vec<usize> {
 
 impl Search {
     /// Opens it above the window. The answer comes as an event.
-    pub fn open(explorer: &Entity<Explorer>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        explorer.update(cx, |explorer, cx| explorer.load_tables(cx));
+    pub fn open(
+        explorer: &Entity<Explorer>,
+        used: &[ConnectionId],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        explorer.update(cx, |explorer, cx| explorer.load_tables(used, cx));
         let search = cx.new(|cx| Self::new(explorer.clone(), window, cx));
         let shown = search.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -507,6 +512,32 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 == 1
         });
+    }
+
+    /// Nothing is open in the sidebar, but a query is connected.
+    #[gpui_kit::test]
+    fn connections_of_queries_are_searched(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        let tables = [("dbo".to_owned(), vec![("orders".to_owned(), 1)])];
+        let tables = tables.into_iter().collect();
+        setup
+            .driver
+            .state()
+            .databases
+            .insert("master".into(), tables);
+        let ui = setup.open(cx);
+        ui.click("start-query", cx);
+        ui.fill_form("server", cx);
+        ui.click("save-connection", cx);
+        ui.pick("choose-connection", "server", cx);
+        ui.wait_until("the databases", cx, |_| {
+            setup.driver.state().asked.contains(&"databases".into())
+        });
+        ui.wait(cx);
+
+        search(&ui, "orders", cx);
+        wait_for_options(&ui, &["orders, master, server"], cx);
+        ui.wait_for_rows(&["server, connected"], cx);
     }
 
     #[test]

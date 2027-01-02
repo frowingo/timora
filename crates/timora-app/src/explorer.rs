@@ -379,9 +379,14 @@ impl Explorer {
         catalog.update(cx, |catalog, cx| catalog.names(database, names, cx))
     }
 
-    /// Loads the tables of the open connections for the search. What needs a connection of
-    /// its own stays out.
-    pub fn load_tables(&mut self, cx: &mut Context<Self>) {
+    /// Loads the tables of the open connections for the search, and of those that queries
+    /// use. What needs a connection of its own stays out.
+    pub fn load_tables(&mut self, used: &[ConnectionId], cx: &mut Context<Self>) {
+        for id in used {
+            if self.catalog(*id).is_none() && !self.closed.contains(id) {
+                self.open_catalog(*id, false, cx);
+            }
+        }
         for open in self.open.values() {
             open.catalog
                 .update(cx, |catalog, cx| catalog.search(Searched::Reachable, cx));

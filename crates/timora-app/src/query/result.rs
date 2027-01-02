@@ -129,7 +129,7 @@ impl ResultTable {
         let names = column_names(columns);
         let columns = names.iter().enumerate().map(|(index, name)| {
             let name = one_line(name);
-            let width = width(name.chars().count());
+            let width = header_width(&name);
             Column::new(index.to_string(), name).width(width)
         });
         Self {
@@ -240,7 +240,7 @@ impl ResultTable {
                 fields.known.insert(name.clone(), index);
                 places.push(Some(place));
                 let column = Column::new(index.to_string(), one_line(name));
-                self.columns.push(column.width(width(name.chars().count())));
+                self.columns.push(column.width(header_width(name)));
                 self.names.push(name.clone());
                 self.numeric.push(false);
             }
@@ -548,6 +548,11 @@ pub fn full(value: &Value) -> String {
         }
     }
     text
+}
+
+/// With room for the arrow of a sorted column.
+fn header_width(name: &str) -> gpui_kit::Pixels {
+    width(name.chars().count() + 3)
 }
 
 /// Enough for text of this length, within reason. The user can drag it wider.

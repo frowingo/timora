@@ -332,7 +332,9 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return;
         }
-        let search = search::Search::open(&self.explorer, window, cx);
+        let used = self.queries.read(cx).connected(cx);
+        let used: Vec<_> = used.map(|connection| connection.id).collect();
+        let search = search::Search::open(&self.explorer, &used, window, cx);
         let answer = cx.subscribe_in(
             &search,
             window,
