@@ -35,7 +35,7 @@ use crate::{
     connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form},
     icons,
 };
-use catalog::{Catalog, Contents, Place, View};
+use catalog::{Catalog, Contents, Place, Searched, View};
 
 actions!(explorer, [Refresh]);
 
@@ -85,6 +85,25 @@ pub struct FoundTable {
     /// The folder that lists it.
     place: Place,
     table: Table,
+}
+
+/// Which databases the search has looked at.
+#[derive(Default)]
+pub struct Coverage {
+    /// So many are still loading.
+    pub loading: usize,
+    /// So many could not be read.
+    pub failed: usize,
+    pub offers: Vec<Offer>,
+}
+
+/// Databases that are searched only if the user asks for it, because each needs a
+/// connection of its own.
+#[derive(Clone)]
+pub struct Offer {
+    pub connection: ConnectionId,
+    pub name: SharedString,
+    pub databases: usize,
 }
 
 impl FoundTable {
@@ -315,9 +334,7 @@ impl Explorer {
             .filter(|catalog| catalog.is_connected())
             .flat_map(|catalog| {
                 let connection = catalog.connection();
-                let connections = self.connections.read(cx);
-                let folders = connections.folders(connection.kind, FolderParent::Database);
-                let tables = catalog.tables(folders).into_iter();
+                let tables = catalog.tables(cx).into_iter();
                 tables.filter_map(|(place, item)| {
                     let Place::Folder(_, folder) = place else {
                         return None;
@@ -333,6 +350,44 @@ impl Explorer {
                 })
             })
             .collect()
+    }
+
+    /// Loads the tables of the open connections for the search. What needs a connection of
+    /// its own stays out.
+    pub fn load_tables(&mut self, cx: &mut Context<Self>) {
+        for open in self.open.values() {
+            open.catalog
+                .update(cx, |catalog, cx| catalog.search(Searched::Reachable, cx));
+        }
+    }
+
+    /// Loads the tables of all databases of a connection.
+    pub fn load_all_tables(&mut self, connection: ConnectionId, cx: &mut Context<Self>) {
+        if let Some(catalog) = self.catalog(connection) {
+            catalog.update(cx, |catalog, cx| catalog.search(Searched::Everything, cx));
+        }
+    }
+
+    /// How far the search is.
+    pub fn coverage(&self, cx: &App) -> Coverage {
+        let mut coverage = Coverage::default();
+        let saved = self.connections.read(cx).list().unwrap_or_default();
+        for saved in saved {
+            let Some(catalog) = self.catalog(saved.id).map(|catalog| catalog.read(cx)) else {
+                continue;
+            };
+            coverage.loading += catalog.databases_to_search();
+            coverage.failed += catalog.databases_not_searched(cx);
+            let databases = catalog.databases_to_offer(cx);
+            if databases > 0 {
+                coverage.offers.push(Offer {
+                    connection: saved.id,
+                    name: SharedString::from(&saved.name),
+                    databases,
+                });
+            }
+        }
+        coverage
     }
 
     /// Selects a table in the sidebar, and opens it if its database can do that.
