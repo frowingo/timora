@@ -8,11 +8,12 @@ use std::{
 };
 
 use gpui_kit::{
-    App, ClickEvent, Context, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, AppContext as _, ClickEvent, Context, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     TestSupportExt as _, Window,
+    assets::IconName,
     component::{
-        ActiveTheme as _, h_flex,
+        ActiveTheme as _, Icon, Sizable as _, h_flex,
         menu::PopupMenu,
         table::{Column, TableDelegate, TableState},
     },
@@ -25,6 +26,7 @@ use timora_core::{Document, Row, RowCount, Value};
 use super::{
     output::copy_menu,
     row_range::{Clicks, RowRange, select_row},
+    sorting::{self, Sorting},
 };
 
 /// The most characters of a value a cell shows. A value can be megabytes long.
@@ -87,6 +89,13 @@ pub struct ResultTable {
     /// columns.
     fields: Option<Fields>,
     clicks: Clicks,
+    /// No more rows arrive. Before that they would have to move while the user reads.
+    is_complete: bool,
+    sorting: Option<Sorting>,
+    /// Which row is at each place on the screen, if they are sorted.
+    order: Option<Vec<usize>>,
+    /// Finds the next order.
+    sort: Task<()>,
 }
 
 #[derive(Default)]
@@ -133,6 +142,10 @@ impl ResultTable {
             rows: Vec::new(),
             fields: None,
             clicks: Clicks::default(),
+            is_complete: false,
+            sorting: None,
+            order: None,
+            sort: Task::ready(()),
         }
     }
 
@@ -163,6 +176,30 @@ impl ResultTable {
 
     pub fn cut_values(&self) -> usize {
         self.cut_values
+    }
+
+    /// From now on the rows can be sorted.
+    pub fn complete(&mut self) {
+        self.is_complete = true;
+    }
+
+    /// The name of the column that the rows are sorted by.
+    pub fn sorted_by(&self) -> Option<&str> {
+        let column = self.sorting?.column;
+        self.names.get(column).map(String::as_str)
+    }
+
+    /// The parts of one text have only one order.
+    fn can_sort(&self) -> bool {
+        self.is_complete && !self.is_cut_json && self.rows.len() > 1
+    }
+
+    /// The row at a place on the screen.
+    fn row_at(&self, place: usize) -> Option<usize> {
+        match &self.order {
+            Some(order) => order.get(place).copied(),
+            None => Some(place),
+        }
     }
 
     /// Whether only the start of this value is loaded.
@@ -218,7 +255,7 @@ impl ResultTable {
         !added.is_empty()
     }
 
-    /// All of it, or only some rows or columns.
+    /// All of it, or only some rows or columns, in the order on the screen.
     pub fn part(&self, rows: Option<&[usize]>, columns: Option<usize>) -> Part {
         let names = self.names.iter().enumerate();
         let names = names.filter(|(index, _)| columns.is_none_or(|column| column == *index));
@@ -228,13 +265,16 @@ impl ResultTable {
             only_column: columns.is_some(),
             items: self.items(),
             rows: match rows {
-                None => self.rows.clone(),
-                Some(rows) => {
-                    let rows = rows.iter().filter_map(|row| self.rows.get(*row));
-                    rows.cloned().collect()
-                }
+                None if self.order.is_none() => self.rows.clone(),
+                None => self.rows_at(0..self.rows.len()),
+                Some(rows) => self.rows_at(rows.iter().copied()),
             },
         }
+    }
+
+    fn rows_at(&self, places: impl Iterator<Item = usize>) -> Vec<Arc<Row>> {
+        let rows = places.filter_map(|place| self.rows.get(self.row_at(place)?));
+        rows.cloned().collect()
     }
 
     /// Whether a cell holds JSON that is worth a tab of its own.
@@ -285,6 +325,7 @@ impl ResultTable {
     }
 
     fn cell(&self, row: usize, column: usize) -> Option<Cell<'_>> {
+        let row = self.row_at(row)?;
         let values = self.rows.get(row)?;
         let Some(fields) = &self.fields else {
             return values.get(column).map(Cell::Value);
@@ -336,7 +377,7 @@ fn field<'a>(row: &'a Row, name: &str) -> Option<&'a Value> {
         .map(|(_, value)| value)
 }
 
-fn document(row: &Row) -> Option<&Document> {
+pub fn document(row: &Row) -> Option<&Document> {
     match row.first() {
         Some(Value::Document(document)) => Some(document),
         _ => None,
@@ -538,6 +579,68 @@ pub struct OpenJson(pub usize, pub usize);
 
 impl EventEmitter<OpenJson> for TableState<ResultTable> {}
 
+/// The rows have another order.
+pub struct Sorted;
+
+impl EventEmitter<Sorted> for TableState<ResultTable> {}
+
+/// Up, then down, then back to the order of the query.
+fn sort(
+    table: &mut TableState<ResultTable>,
+    column: usize,
+    cx: &mut Context<TableState<ResultTable>>,
+) {
+    let result = table.delegate();
+    if !result.can_sort() {
+        return;
+    }
+    let next = match result.sorting.filter(|sorting| sorting.column == column) {
+        None => Some(false),
+        Some(Sorting {
+            descending: false, ..
+        }) => Some(true),
+        Some(_) => None,
+    };
+    let Some(descending) = next else {
+        table.delegate_mut().sort = Task::ready(());
+        show_order(table, None, cx);
+        return;
+    };
+    let sorting = Sorting { column, descending };
+    let rows = result.rows.clone();
+    let places = result.fields.as_ref().map(|fields| {
+        let places = fields.places.iter();
+        places
+            .map(|places| places.get(column).copied().flatten())
+            .collect::<Vec<_>>()
+    });
+    // Values can be megabytes long.
+    let order =
+        cx.background_spawn(async move { sorting::order(&rows, places.as_deref(), sorting) });
+    table.delegate_mut().sort = cx.spawn(async move |table, cx| {
+        let order = order.await;
+        // Fails only when the result is gone.
+        let _ = table.update(cx, |table, cx| {
+            show_order(table, Some((sorting, order)), cx);
+        });
+    });
+}
+
+fn show_order(
+    table: &mut TableState<ResultTable>,
+    sorted: Option<(Sorting, Vec<usize>)>,
+    cx: &mut Context<TableState<ResultTable>>,
+) {
+    let result = table.delegate_mut();
+    (result.sorting, result.order) = sorted.unzip();
+    // What was selected is somewhere else now.
+    result.clicks = Clicks::default();
+    table.clear_selection(cx);
+    table.scroll_to_row(0, cx);
+    cx.emit(Sorted);
+    cx.notify();
+}
+
 impl TableDelegate for ResultTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len() + 1
@@ -557,6 +660,57 @@ impl TableDelegate for ResultTable {
                 .selectable(false)
                 .p_0(),
         }
+    }
+
+    fn render_th(
+        &mut self,
+        index: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let column = Self::data_column(index);
+        let Some((column, known)) =
+            column.and_then(|index| Some((index, self.columns.get(index)?)))
+        else {
+            return div().into_any_element();
+        };
+        let name = known.name.clone();
+        let sorting = self.sorting.filter(|sorting| sorting.column == column);
+        let header = h_flex()
+            .id(("sort", column))
+            .test_support()
+            .size_full()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .children(sorting.map(|sorting| {
+                let icon = match sorting.descending {
+                    true => IconName::ArrowDown,
+                    false => IconName::ArrowUp,
+                };
+                Icon::new(icon)
+                    .xsmall()
+                    .flex_shrink_0()
+                    .text_color(cx.theme().primary)
+            }));
+        if !self.can_sort() {
+            return header.into_any_element();
+        }
+        let label = match sorting {
+            None => format!("Sort by {name}"),
+            Some(Sorting {
+                descending: false, ..
+            }) => format!("Sorted by {name}, lowest first"),
+            Some(_) => format!("Sorted by {name}, highest first"),
+        };
+        header
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .on_click(cx.listener(move |table, _, _, cx| {
+                cx.stop_propagation();
+                sort(table, column, cx);
+            }))
+            .into_any_element()
     }
 
     fn render_td(

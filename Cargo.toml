@@ -83,6 +83,8 @@ tempfile = "3"
 tokio = { version = "1", default-features = false }
 tokio-util = { version = "0.7", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+# Already there because of `tokio-postgres`. Sorts letters with accents.
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 timora-core = { path = "crates/timora-core" }

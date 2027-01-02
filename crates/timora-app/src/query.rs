@@ -17,6 +17,7 @@ mod kind;
 mod output;
 mod result;
 mod row_range;
+mod sorting;
 mod start;
 mod status;
 mod tab;

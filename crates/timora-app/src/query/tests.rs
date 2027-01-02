@@ -23,6 +23,7 @@ mod language;
 mod mongo;
 mod past;
 mod postgres;
+mod sorting;
 mod tabs;
 
 /// Titles of the open tabs, with the active one in brackets.

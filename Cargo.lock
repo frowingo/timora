@@ -8483,6 +8483,7 @@ dependencies = [
  "timora-drivers",
  "tokio",
  "tokio-util",
+ "unicode-normalization",
  "uuid",
 ]
 

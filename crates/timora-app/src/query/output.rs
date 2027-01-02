@@ -35,7 +35,7 @@ use super::{
     CopyAsJson, CopyResult, CopyWithNames, OpenCellJson,
     export::{self, FileKind, Saved, Unfinished},
     json_view::JsonView,
-    result::{FIELD_LIMIT, Items, OpenJson, Part, ResultTable},
+    result::{FIELD_LIMIT, Items, OpenJson, Part, ResultTable, Sorted, one_line},
     row_range, text_file,
 };
 
@@ -72,7 +72,7 @@ struct ResultView {
     table: Entity<TableState<ResultTable>>,
     /// `None` until the user wants to see it.
     json: Option<Entity<JsonView>>,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
 
 /// The menu of a cell. The table only offers one for rows.
@@ -265,6 +265,7 @@ impl Output {
             QueryEvent::RowLimitReached(limit) | QueryEvent::SizeLimitReached(limit) => {
                 self.row_limit = Some(limit);
                 self.is_too_large = matches!(event, QueryEvent::SizeLimitReached(_));
+                self.complete(cx);
                 self.note(format!(
                     "{} Any results after them are left out.",
                     self.limit_text(limit, cx)
@@ -290,6 +291,7 @@ impl Output {
             _ => since.elapsed(),
         };
         self.status = Status::Ended { how, after };
+        self.complete(cx);
         self.clock = Task::ready(());
         if let Some(units) = self.charge {
             self.note(format!("This query used {}.", request_units(units)));
@@ -321,7 +323,18 @@ impl Output {
         cx.notify();
     }
 
+    /// No more rows arrive for the results so far.
+    fn complete(&self, cx: &mut Context<Self>) {
+        for result in &self.results {
+            result.table.update(cx, |table, cx| {
+                table.delegate_mut().complete();
+                cx.notify();
+            });
+        }
+    }
+
     fn add_result(&mut self, result: ResultTable, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete(cx);
         let table = cx.new(|cx| {
             TableState::new(result, window, cx)
                 .col_movable(false)
@@ -335,6 +348,14 @@ impl Output {
                 cx.subscribe_in(&table, window, Self::on_table_event),
                 cx.subscribe(&table, |this, table, OpenJson(row, column), cx| {
                     this.open_json(&table, *row, *column, cx);
+                }),
+                cx.subscribe(&table, |this, table, _: &Sorted, cx| {
+                    let mut results = this.results.iter_mut();
+                    if let Some(result) = results.find(|result| result.table == table) {
+                        // It is written again in the new order.
+                        result.json = None;
+                    }
+                    cx.notify();
                 }),
             ],
             table,
@@ -951,6 +972,18 @@ impl Output {
         // The table has room for the fields that come first.
         let shown = self.shown_result();
         let shown = shown.map(|(_, table)| table.read(cx).delegate());
+        // Only the last result can be incomplete.
+        let last = matches!(self.shown, Shown::Result(index) if index + 1 == self.results.len());
+        let sorted = shown.and_then(ResultTable::sorted_by);
+        let sorted = sorted.filter(|_| last && self.row_limit.is_some());
+        let sorted = sorted.map(|name| {
+            format!(
+                "They are sorted by “{}”, without those that are not loaded. To sort \
+                 everything, do it in the query. An export of everything has the order of the \
+                 query.",
+                one_line(name)
+            )
+        });
         let left_out = shown.is_some_and(ResultTable::leaves_out_fields) && !self.as_json;
         let left_out = left_out
             .then(|| format!("Only the first {FIELD_LIMIT} fields have a column. JSON shows all."));
@@ -962,7 +995,10 @@ impl Output {
                 count(values)
             )),
         };
-        let parts: Vec<_> = [limit, left_out, cut].into_iter().flatten().collect();
+        let parts: Vec<_> = [limit, sorted, left_out, cut]
+            .into_iter()
+            .flatten()
+            .collect();
         if parts.is_empty() {
             return None;
         }
