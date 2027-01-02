@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod columns;
+mod completion;
 mod cosmos;
 mod edit;
 mod folding;
@@ -49,7 +50,9 @@ fn open_pane(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<QueryPane>)
     let connections = Setup::new().connections(cx);
     let mut pane = None;
     let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
-        let view = cx.new(|cx| QueryPane::new(connections, TabFolder::open(None), window, cx));
+        let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
+        let tabs = TabFolder::open(None);
+        let view = cx.new(|cx| QueryPane::new(connections, &explorer, tabs, window, cx));
         pane = Some(view.clone());
         Root::new(view, window, cx)
     });

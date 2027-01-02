@@ -1,6 +1,6 @@
 //! Application-wide shortcuts and the menu bar.
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions, component::input::ShowCompletions};
 
 use crate::{
     connections::AddConnection,
@@ -55,6 +55,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("s"), SaveQuery, None),
         KeyBinding::new(shortcut!("shift-s"), SaveQueryAs, None),
         // `None` beats every context, and in the explorer F5 refreshes.
+        KeyBinding::new(
+            "ctrl-space",
+            ShowCompletions,
+            Some("Input && mode == editor"),
+        ),
         KeyBinding::new("f5", RunQuery, Some(workspace::KEY_CONTEXT)),
         KeyBinding::new(shortcut!("enter"), RunQuery, None),
         KeyBinding::new(shortcut!("."), CancelQuery, None),

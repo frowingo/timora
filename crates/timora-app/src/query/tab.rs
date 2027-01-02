@@ -1,5 +1,7 @@
 //! One query: its text, the session it runs on and its output.
 
+use std::sync::Arc;
+
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
@@ -20,8 +22,8 @@ use gpui_kit::{
     px, relative, rems,
 };
 use timora_core::{
-    Answer, DatabaseKind, DriverError, ErrorKind, Event, EventKind, QueryEvent, QueryLanguage,
-    QueryRequest, Reach, RequestHandle, ServerMessage, Session,
+    Answer, DatabaseKind, Driver, DriverError, ErrorKind, Event, EventKind, QueryEvent,
+    QueryLanguage, QueryRequest, Reach, RequestHandle, ServerMessage, Session,
 };
 
 use super::{
@@ -584,6 +586,20 @@ impl QueryTab {
             }
         }
         cx.notify();
+    }
+
+    /// What is needed to offer names of tables and columns: who knows the language, the
+    /// connection and the database.
+    pub(super) fn names_for(
+        &self,
+        cx: &App,
+    ) -> Option<(Arc<dyn Driver>, SavedConnection, Option<String>)> {
+        let target = self.target.as_ref()?;
+        let language = self.document.kind.language()?;
+        let connections = self.connections.read(cx);
+        let driver = connections.language(Some(target.connection.kind), language)?;
+        let database = target.database.as_ref().map(ToString::to_string);
+        Some((Arc::clone(driver), target.connection.clone(), database))
     }
 
     fn text_to_run(&self, cx: &App) -> (String, u32) {

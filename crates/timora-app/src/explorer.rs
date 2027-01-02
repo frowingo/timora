@@ -2,7 +2,7 @@
 
 mod catalog;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
@@ -29,12 +29,13 @@ use gpui_kit::{
     px, relative, rems,
 };
 
-use timora_core::{DatabaseKind, Folder, FolderParent, Table};
+use timora_core::{DatabaseKind, Folder, FolderParent, Names, Table};
 
 use crate::{
     connections::{AddConnection, ConnectionId, Connections, Problem, SavedConnection, open_form},
     icons,
 };
+pub use catalog::KnownName;
 use catalog::{Catalog, Contents, Place, Searched, View};
 
 actions!(explorer, [Refresh]);
@@ -49,6 +50,8 @@ pub struct Explorer {
     connections: Entity<Connections>,
     /// Connections that are open, being opened, or failed to open.
     open: HashMap<ConnectionId, OpenConnection>,
+    /// Those that the user has closed. Only the user opens them again.
+    closed: HashSet<ConnectionId>,
     /// Shows `rows`, and owns the selection and the scroll position.
     tree: Entity<TreeState>,
     /// What each visible row of the tree stands for.
@@ -189,6 +192,7 @@ impl Explorer {
         let mut explorer = Self {
             connections,
             open: HashMap::new(),
+            closed: HashSet::new(),
             tree,
             rows: HashMap::new(),
             _subscriptions: subscriptions,
@@ -352,6 +356,29 @@ impl Explorer {
             .collect()
     }
 
+    /// The names that fit at a place of a query for this connection. `None` until they are
+    /// known, which the next change of this may bring. Connects if needed, so that the
+    /// session of the query, which can be in a transaction, is left alone.
+    pub fn names(
+        &mut self,
+        connection: &SavedConnection,
+        database: Option<&str>,
+        names: &Names,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<KnownName>> {
+        let id = connection.id;
+        if self.catalog(id).is_none() && !self.closed.contains(&id) {
+            self.open_catalog(id, false, cx);
+        }
+        let catalog = self.catalog(id).cloned();
+        let catalog =
+            catalog.filter(|open| open.read(cx).connection().leads_to_same_place(connection));
+        let Some(catalog) = catalog else {
+            return Some(Vec::new());
+        };
+        catalog.update(cx, |catalog, cx| catalog.names(database, names, cx))
+    }
+
     /// Loads the tables of the open connections for the search. What needs a connection of
     /// its own stays out.
     pub fn load_tables(&mut self, cx: &mut Context<Self>) {
@@ -418,11 +445,16 @@ impl Explorer {
     }
 
     fn connect(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        self.open_catalog(id, true, cx);
+    }
+
+    fn open_catalog(&mut self, id: ConnectionId, show: bool, cx: &mut Context<Self>) {
         let Some(connection) = self.saved(id, cx) else {
             return;
         };
+        self.closed.remove(&id);
         let connections = self.connections.clone();
-        let catalog = cx.new(|cx| Catalog::open(connection, connections, cx));
+        let catalog = cx.new(|cx| Catalog::open(connection, connections, show, cx));
         let changes = cx.observe(&catalog, |this, _, cx| this.update_tree(cx));
         self.open.insert(
             id,
@@ -436,6 +468,7 @@ impl Explorer {
 
     fn disconnect(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
         self.open.remove(&id);
+        self.closed.insert(id);
         self.update_tree(cx);
     }
 

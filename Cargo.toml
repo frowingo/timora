@@ -73,6 +73,8 @@ csv = "1"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # See docs/decisions/0007-excel-files.md.
+# The version that gpui-kit uses for the names it offers in the editor.
+lsp-types = { version = "0.97", features = ["proposed"] }
 rust_xlsxwriter = { version = "0.107", features = ["constant_memory"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }

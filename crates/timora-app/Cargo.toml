@@ -17,6 +17,7 @@ encoding_rs.workspace = true
 dirs.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
+lsp-types.workspace = true
 rust_xlsxwriter.workspace = true
 secrecy.workspace = true
 serde.workspace = true

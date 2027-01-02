@@ -2,6 +2,7 @@
 
 mod closing;
 mod columns;
+mod completion;
 mod confirm;
 mod container;
 mod document;
@@ -50,7 +51,7 @@ use gpui_kit::{
 
 use crate::{
     connections::{Connections, SavedConnection},
-    explorer::{Browse, Show},
+    explorer::{Browse, Explorer, Show},
     history::PastQuery,
     icons,
 };
@@ -123,6 +124,8 @@ pub fn init(cx: &mut App) {
 /// `active` is a valid index unless there is no tab. Then a start screen is shown.
 pub struct QueryPane {
     connections: Entity<Connections>,
+    /// Knows the names of tables and columns.
+    explorer: WeakEntity<Explorer>,
     tabs: Vec<OpenTab>,
     active: usize,
     /// How many tabs there have been, for the number that identifies the next.
@@ -251,6 +254,7 @@ impl QueryPane {
     /// Shows the tabs that were open last time.
     pub fn new(
         connections: Entity<Connections>,
+        explorer: &Entity<Explorer>,
         (folder, restored): (TabFolder, Restored),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -258,6 +262,7 @@ impl QueryPane {
         let keeper = cx.new(|cx| Keeper::new(folder, cx));
         let mut pane = Self {
             connections,
+            explorer: explorer.downgrade(),
             tabs: Vec::new(),
             active: 0,
             opened: 0,
@@ -288,6 +293,7 @@ impl QueryPane {
     }
 
     fn add(&mut self, view: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        completion::offer_names(&view, self.explorer.clone(), cx);
         self.tabs.push(OpenTab {
             _changes: vec![
                 cx.observe(&view, |this, _, cx| {

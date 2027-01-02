@@ -93,7 +93,7 @@ impl Workspace {
     ) -> Self {
         theme::follow_system(window, cx);
         let explorer = cx.new(|cx| Explorer::new(connections.clone(), cx));
-        let queries = cx.new(|cx| QueryPane::new(connections.clone(), tabs, window, cx));
+        let queries = cx.new(|cx| QueryPane::new(connections.clone(), &explorer, tabs, window, cx));
         let kept = |name: &str| data.as_ref().map(|data| data.join(name));
         let files = cx.new(|cx| FilesPanel::new(kept("folders.json"), window, cx));
         let history = cx.new(|cx| HistoryPanel::new(kept("history.json"), window, cx));
